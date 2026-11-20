@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import threading
 import time
+from collections import abc
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,6 +66,105 @@ def to_json_line(request: ExportTraceServiceRequest) -> str:
 def from_json_line(line: str) -> ExportTraceServiceRequest:
     data = _ids(json.loads(line), lambda v: base64.urlsafe_b64encode(bytes.fromhex(v)).decode())  # protobuf parses bytes as URL-safe base64
     return json_format.ParseDict(data, ExportTraceServiceRequest())
+
+
+# ---- OTLP JSON straight from the spans ------------------------------------
+# The SDK's protobuf encoder and protobuf's JSON conversion are pure Python and cost
+# about 150 microseconds per span together. The disk spool writes every span on the
+# agent's own thread, so it builds the same OTLP JSON directly, field for field as the
+# SDK encoder does (a test holds the two equal).
+def _any(v: Any) -> dict[str, Any]:
+    if isinstance(v, bool):
+        return {"boolValue": v}
+    if isinstance(v, str):
+        return {"stringValue": v}
+    if isinstance(v, int):
+        return {"intValue": str(v)}
+    if isinstance(v, float):
+        return {"doubleValue": v if math.isfinite(v) else ("NaN" if math.isnan(v) else ("Infinity" if v > 0 else "-Infinity"))}
+    if isinstance(v, (bytes, bytearray)):
+        return {"bytesValue": base64.b64encode(bytes(v)).decode()}
+    if isinstance(v, abc.Mapping):
+        return {"kvlistValue": {"values": [{"key": str(k), "value": _any(x)} for k, x in v.items()]}}
+    if isinstance(v, abc.Sequence):
+        return {"arrayValue": {"values": [_any(x) for x in v]}}
+    return {"stringValue": str(v)}
+
+
+def _kvs(attributes: Any) -> list[dict[str, Any]]:
+    return [{"key": k, "value": _any(v)} for k, v in (attributes or {}).items()]
+
+
+def _flags(parent: Any) -> int:
+    return 0x100 | (0x200 if parent is not None and parent.is_remote else 0)  # as the SDK encoder sets them
+
+
+def _span_json(s: ReadableSpan) -> dict[str, Any]:
+    ctx = s.get_span_context()
+    out: dict[str, Any] = {"traceId": format(ctx.trace_id, "032x"), "spanId": format(ctx.span_id, "016x")}
+    if ctx.trace_state:
+        out["traceState"] = ",".join(f"{k}={v}" for k, v in ctx.trace_state.items())
+    if s.parent is not None:
+        out["parentSpanId"] = format(s.parent.span_id, "016x")
+    out.update(name=s.name, kind=s.kind.value + 1, startTimeUnixNano=str(s.start_time), endTimeUnixNano=str(s.end_time))
+    if s.attributes:
+        out["attributes"] = _kvs(s.attributes)
+    if s.dropped_attributes:
+        out["droppedAttributesCount"] = s.dropped_attributes
+    if s.events:
+        events = []
+        for e in s.events:
+            ev: dict[str, Any] = {"timeUnixNano": str(e.timestamp), "name": e.name}
+            if e.attributes:
+                ev["attributes"] = _kvs(e.attributes)
+            if e.dropped_attributes:
+                ev["droppedAttributesCount"] = e.dropped_attributes
+            events.append(ev)
+        out["events"] = events
+    if s.dropped_events:
+        out["droppedEventsCount"] = s.dropped_events
+    if s.links:
+        out["links"] = [{"traceId": format(link.context.trace_id, "032x"), "spanId": format(link.context.span_id, "016x"),
+                         **({"attributes": _kvs(link.attributes)} if link.attributes else {}), "flags": _flags(link.context)} for link in s.links]
+    if s.dropped_links:
+        out["droppedLinksCount"] = s.dropped_links
+    status: dict[str, Any] = {}
+    if s.status.description:
+        status["message"] = s.status.description
+    if s.status.status_code.value:
+        status["code"] = s.status.status_code.value
+    out["status"] = status
+    out["flags"] = _flags(s.parent)
+    return out
+
+
+def spans_to_json_line(spans: Sequence[ReadableSpan]) -> str:
+    """One line of OTLP JSON for these spans, grouped by resource and scope as the SDK encoder groups them."""
+    groups: dict[int, tuple[Any, dict[int, tuple[Any, list[dict[str, Any]]]]]] = {}
+    for s in spans:
+        res = groups.setdefault(id(s.resource), (s.resource, {}))
+        res[1].setdefault(id(s.instrumentation_scope), (s.instrumentation_scope, []))[1].append(_span_json(s))
+    resource_spans = []
+    for resource, scopes in groups.values():
+        scope_spans = []
+        for scope, items in scopes.values():
+            entry: dict[str, Any] = {}
+            if scope is not None:
+                sc_json: dict[str, Any] = {"name": scope.name}
+                if scope.version:
+                    sc_json["version"] = scope.version
+                if scope.attributes:
+                    sc_json["attributes"] = _kvs(scope.attributes)
+                entry["scope"] = sc_json
+            entry["spans"] = items
+            if scope is not None and scope.schema_url:
+                entry["schemaUrl"] = scope.schema_url
+            scope_spans.append(entry)
+        rs: dict[str, Any] = {"resource": {"attributes": _kvs(resource.attributes)} if resource.attributes else {}, "scopeSpans": scope_spans}
+        if resource.schema_url:
+            rs["schemaUrl"] = resource.schema_url
+        resource_spans.append(rs)
+    return json.dumps({"resourceSpans": resource_spans}, separators=(",", ":"), ensure_ascii=False)
 
 
 def span_ids(request: ExportTraceServiceRequest) -> list[str]:
@@ -208,7 +309,7 @@ class JsonLinesExporter(SpanExporter):
         self._lock = threading.Lock()
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        line = to_json_line(encode(spans))
+        line = spans_to_json_line(spans)
         with self._lock, self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
         return SpanExportResult.SUCCESS

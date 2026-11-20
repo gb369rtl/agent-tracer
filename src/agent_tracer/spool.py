@@ -32,7 +32,7 @@ import httpx
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 
-from .export import Destination, encode, from_json_line, to_json_line
+from .export import Destination, from_json_line, spans_to_json_line
 
 CHECKPOINT = "checkpoint.json"
 
@@ -57,7 +57,7 @@ class DiskSpool(SpanProcessor):
         pass
 
     def on_end(self, span: ReadableSpan) -> None:
-        line = (to_json_line(encode([span])) + "\n").encode("utf-8")
+        line = (spans_to_json_line([span]) + "\n").encode("utf-8")
         with self._lock:
             self._file.write(line)
             self._file.flush()

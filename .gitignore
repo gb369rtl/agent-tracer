@@ -20,3 +20,6 @@ spool/
 # Secrets never belong in the repo
 .env
 .env.*
+
+# Measurement output (the numbers in RESULTS.md are copied from these)
+results/

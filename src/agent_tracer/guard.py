@@ -87,11 +87,29 @@ def estimate_tokens(content: Any) -> int:
     """
     if content is None:
         return 0
-    try:
-        text = json.dumps(content, default=lambda o: getattr(o, "__dict__", str(o)))
-    except (TypeError, ValueError):
-        text = str(content)
-    return int(len(text) / CHARS_PER_TOKEN) + 1
+    return int(_json_size(content) / CHARS_PER_TOKEN) + 1
+
+
+def _json_size(value: Any, depth: int = 0) -> int:
+    """About the length of the value as JSON, without building the JSON: a long conversation is
+    sized in microseconds rather than serialised on every call. Escaping is not counted."""
+    if isinstance(value, str):
+        return len(value) + 2
+    if value is None or isinstance(value, bool):
+        return 5
+    if isinstance(value, (int, float)):
+        return len(repr(value))
+    if depth > 64:
+        return len(str(value))
+    if isinstance(value, dict):
+        return 2 + sum(len(str(k)) + 4 + _json_size(v, depth + 1) for k, v in value.items())
+    if isinstance(value, (list, tuple, set)):
+        return 2 + sum(_json_size(v, depth + 1) + 1 for v in value)
+    if hasattr(value, "__dict__"):
+        return _json_size(vars(value), depth + 1)
+    if hasattr(value, "__slots__"):
+        return _json_size({k: getattr(value, k, None) for k in value.__slots__}, depth + 1)
+    return len(str(value)) + 2
 
 
 class Guard:

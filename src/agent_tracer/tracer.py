@@ -441,12 +441,13 @@ def traced_model(fn: Callable | None = None, *, provider: str | None = None, mod
 
 # ---- tool calls ----------------------------------------------------------
 class _ToolCall:
-    def __init__(self, run: Run, tool: str, signature: inspect.Signature, call_id_arg: str, takes_call_id: bool, args: tuple, kwargs: dict[str, Any]):
-        self.run, self.tool = run, tool
+    def __init__(self, run: Run, tool: str, signature: inspect.Signature, call_id_arg: str, takes_call_id: bool, args: tuple, kwargs: dict[str, Any],
+                 loop_check: bool = True):
+        self.run, self.tool, self.loop_check = run, tool, loop_check
         self.call_id = kwargs.get(call_id_arg) if takes_call_id else kwargs.pop(call_id_arg, None)
         self.args, self.kwargs = args, kwargs
         self.arguments = {k: v for k, v in signature.bind_partial(*args, **kwargs).arguments.items() if k != call_id_arg}
-        if run.guard is not None:
+        if run.guard is not None and loop_check:
             run.guard.before_tool_call(tool, self.arguments)
 
     def start(self) -> Span:
@@ -467,12 +468,14 @@ class _ToolCall:
     def fail(self, exc: BaseException) -> None:
         _error(self.span, exc)
         self.span.add_event(sc.TOOL_EXCEPTION_EVENT, {"exception.type": type(exc).__name__, "exception.message": str(exc)[:500]})
+        if self.run.guard is not None and self.loop_check:  # the same failure, again and again, is a loop too
+            self.run.guard.after_tool_call(self.tool, self.arguments, {"error": type(exc).__name__, "message": str(exc)})
         self._row(f"error: {exc}")
         self.span.end()
 
     def finish(self, result: Any) -> None:
         self.run.tracer.attach(self.span, {sc.TOOL_RESULT: result})
-        if self.run.guard is not None:
+        if self.run.guard is not None and self.loop_check:
             self.run.guard.after_tool_call(self.tool, self.arguments, result)
         tracer = self.run.tracer
         shown = json.dumps(tracer.masker(self.arguments), default=str) if tracer.capture != "no_content" else ", ".join(self.arguments)
@@ -480,8 +483,13 @@ class _ToolCall:
         self.span.end()
 
 
-def traced_tool(fn: Callable | None = None, *, name: str | None = None, call_id_arg: str = "call_id"):
-    """Trace a tool. A `call_id=` keyword, if the tool does not take one itself, is recorded and not passed on."""
+def traced_tool(fn: Callable | None = None, *, name: str | None = None, call_id_arg: str = "call_id", loop_check: bool = True):
+    """Trace a tool. A `call_id=` keyword, if the tool does not take one itself, is recorded and not passed on.
+
+    loop_check=False exempts a tool from loop detection, for a tool that is meant to be
+    polled (a job status, a queue) and can rightly answer the same thing many times.
+    The run's step, time and money limits still apply to it.
+    """
 
     def wrap(func: Callable) -> Callable:
         tool = name or func.__name__
@@ -494,7 +502,7 @@ def traced_tool(fn: Callable | None = None, *, name: str | None = None, call_id_
                 if not takes_call_id:
                     kwargs.pop(call_id_arg, None)
                 return None
-            return _ToolCall(run, tool, signature, call_id_arg, takes_call_id, args, kwargs)
+            return _ToolCall(run, tool, signature, call_id_arg, takes_call_id, args, kwargs, loop_check)
 
         if inspect.iscoroutinefunction(func):
             @functools.wraps(func)
