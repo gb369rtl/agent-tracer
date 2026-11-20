@@ -23,7 +23,7 @@ def scripted():
 
 
 def test_a_sample_agent_produces_a_nested_trace():
-    tracer = Tracer("support", capture_content=True)
+    tracer = Tracer("support", capture=True)
     with tracer.run("support-agent") as run:
         answer = run_agent("Where is order 4471?", scripted(), model="scripted:scripted-1")
     assert answer == "Your order 4471 was delivered."

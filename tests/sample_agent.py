@@ -14,9 +14,12 @@ TOOLS = [
 ]
 
 
-@traced_model
+SYSTEM = "You are a support agent."
+
+
+@traced_model(system=SYSTEM, tools=TOOLS)
 def call_model(messages, model, llm: LLM, max_tokens: int = 4000):
-    return llm.complete(system="You are a support agent.", messages=messages, tools=TOOLS, max_tokens=max_tokens)
+    return llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=max_tokens)
 
 
 @traced_tool
