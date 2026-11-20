@@ -181,16 +181,6 @@ def current_run() -> Run | None:
     return _current.get()
 
 
-def _model_name(kwargs: dict[str, Any], args: tuple, fn: Callable, model_arg: str) -> str | None:
-    if model_arg in kwargs:
-        return kwargs[model_arg]
-    try:
-        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
-        return bound.arguments.get(model_arg)
-    except TypeError:
-        return None
-
-
 def traced_model(fn: Callable | None = None, *, provider: str | None = None, model_arg: str = "model", messages_arg: str = "messages", max_tokens: int = 16_000):
     """Trace a model call. The function returns an agentllm Response or a provider's raw response.
 
@@ -198,30 +188,35 @@ def traced_model(fn: Callable | None = None, *, provider: str | None = None, mod
     """
 
     def wrap(func: Callable) -> Callable:
+        signature = inspect.signature(func)
+
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             run = current_run()
             if run is None:
                 return func(*args, **kwargs)
-            requested = run.model_override or _model_name(kwargs, args, func, model_arg) or "unknown"
+            # Bind to the signature once, so the model can be swapped whether it was passed by position or by name.
+            bound = signature.bind_partial(*args, **kwargs)
+            requested = run.model_override or bound.arguments.get(model_arg) or "unknown"
             prov, _, model = requested.partition(":") if ":" in requested else (provider or "unknown", "", requested)
-            if run.model_override and model_arg in inspect.signature(func).parameters:
-                kwargs[model_arg] = run.model_override  # an earlier downgrade holds for the rest of the run
+            if run.model_override and model_arg in signature.parameters:
+                bound.arguments[model_arg] = run.model_override  # an earlier downgrade holds for the rest of the run
             if run.guard is not None:
-                messages = kwargs.get(messages_arg) if messages_arg in kwargs else (args[0] if args else None)
-                decision = run.guard.before_model_call(prov, model, messages, kwargs.get("max_tokens", max_tokens))
+                messages = bound.arguments.get(messages_arg)
+                decision = run.guard.before_model_call(prov, model, messages, bound.arguments.get("max_tokens", max_tokens))
                 if decision.model:  # downgraded for the rest of the run
                     run.model_override = decision.model
                     prov, _, model = decision.model.partition(":")
-                    if model_arg in inspect.signature(func).parameters:
-                        kwargs[model_arg] = decision.model
+                    if model_arg in signature.parameters:
+                        bound.arguments[model_arg] = decision.model
+            args, kwargs = bound.args, bound.kwargs
             op = sc.OP_GENERATE_CONTENT if prov == "gemini" else sc.OP_CHAT
             attrs = {sc.OPERATION: op, sc.PROVIDER: sc.PROVIDER_VALUES.get(prov, prov), sc.REQUEST_MODEL: model, sc.RUN_ID: run.id, sc.STEP: run.steps + 1}
             t0 = time.monotonic()
             with run.tracer.otel.start_as_current_span(f"{op} {model}", kind=SpanKind.CLIENT, attributes=attrs) as span:
                 if diff := run._take_diff():
                     span.set_attribute(sc.STATE_DIFF, json.dumps(diff, default=str))
-                content = run.tracer.content(kwargs.get(messages_arg))
+                content = run.tracer.content(bound.arguments.get(messages_arg))
                 if content:
                     span.set_attribute(sc.INPUT_MESSAGES, content)
                 try:
