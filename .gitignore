@@ -1,0 +1,22 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Tools
+.pytest_cache/
+.ruff_cache/
+
+# Run artefacts
+runs/
+spool/
+
+# Secrets never belong in the repo
+.env
+.env.*

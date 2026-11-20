@@ -1,0 +1,35 @@
+[project]
+name = "agent-tracer"
+version = "0.1.0"
+description = "OpenTelemetry spans for every model and tool call, with cost on each, and a guard that keeps a run inside its budget"
+readme = "README.md"
+authors = [
+    { name = "Geetam", email = "gb369rtl@gmail.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "anthropic>=2.11.0",
+    "fastapi>=0.165.0",
+    "google-genai>=3.6.1",
+    "httpx>=0.28.1",
+    "jinja2>=3.1.6",
+    "openai>=3.57.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2",
+    "opentelemetry-sdk>=1.45.2",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.3",
+    "uvicorn>=0.54.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
