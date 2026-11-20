@@ -13,11 +13,16 @@
 
 Inside a run every decorated call opens a span: `invoke_agent` for the run,
 `chat` (or `generate_content` for Gemini) for a model call, `execute_tool` for a
-tool. Outside a run the decorators do nothing at all.
+tool. Outside a run the decorators do nothing at all. Both decorators accept
+plain functions, `async def` functions and generator functions (streaming);
+for a generator the span closes when the stream ends, and usage is read from the
+generator's return value or from the last chunk that carries usage, so a
+stream never loses its token counts.
 
 The tracer keeps its own TracerProvider and never registers a global one. The
-Anthropic SDK emits its own spans when a global provider exists; with two
-providers the same call would be shown and counted twice.
+Anthropic SDK emits its own spans when a global provider exists; with both, the
+same call would be shown twice and its cost counted twice. Cost is written only
+on this library's spans.
 """
 
 from __future__ import annotations
@@ -33,16 +38,21 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import SpanKind, Status, StatusCode
+from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
+from . import messages as msg
 from . import semconv as sc
 from .costs import Reply, cost, from_response
 
 _current: ContextVar[Run | None] = ContextVar("agent_tracer_run", default=None)
+
+CAPTURE_MODES = ("no_content", "span_only", "event_only", "span_and_event")  # as the GenAI conventions name them
+DETAILS_EVENT = "gen_ai.client.inference.operation.details"
 
 
 @dataclass
@@ -77,14 +87,18 @@ class Run:
     model_override: str | None = None
     end_reason: str = "completed"
     ledger: list[LedgerRow] = field(default_factory=list)
-    tool_calls: list[str] = field(default_factory=list)  # fingerprints, for loop detection
+    tool_calls: list[tuple[str, str]] = field(default_factory=list)  # (call key, result digest), for loop detection
+    guard: Any = None
     _state: dict[str, Any] | None = None
     _pending_diff: dict[str, Any] | None = None
-    guard: Any = None
 
     @property
     def elapsed(self) -> float:
         return time.monotonic() - self.started
+
+    @property
+    def total_usd(self) -> float | None:
+        return self.cost_usd if self.cost_known else None
 
     def state(self, snapshot: dict[str, Any]) -> None:
         """Tell the tracer what the agent's state is now; the change since last time goes on the next span."""
@@ -94,57 +108,70 @@ class Run:
         self._state = dict(snapshot)
         self._pending_diff = diff or None
 
-    def _take_diff(self) -> dict[str, Any] | None:
+    def take_diff(self) -> dict[str, Any] | None:
         d, self._pending_diff = self._pending_diff, None
         return d
 
 
 class Tracer:
+    """Owns the TracerProvider, the content policy and the price table.
+
+    capture: one of CAPTURE_MODES (True means span_only). Content is off by default,
+        as the conventions ask. `masker` runs on every piece of content before it is
+        attached; see agent_tracer.masking.
+    exporter / processor: where finished spans go. A SpanProcessor (such as
+        agent_tracer.spool.DiskSpool) is used as given; an exporter is batched.
+    """
+
     def __init__(
         self,
         service: str = "agent",
         exporter: SpanExporter | None = None,
         *,
-        capture_content: bool = False,
+        processor: SpanProcessor | None = None,
+        capture: bool | str = False,
         masker: Callable[[Any], Any] | None = None,
         keep_in_memory: bool = True,
         batch: bool = True,
         price_table: str | None = None,
     ):
+        capture = "span_only" if capture is True else "no_content" if capture is False else capture
+        if capture not in CAPTURE_MODES:
+            raise ValueError(f"capture is one of {CAPTURE_MODES}")
+        self.capture = capture
         self.provider = TracerProvider(resource=Resource.create({"service.name": service}))
         self.memory = InMemorySpanExporter() if keep_in_memory else None
         if self.memory is not None:
             self.provider.add_span_processor(SimpleSpanProcessor(self.memory))
+        if processor is not None:
+            self.provider.add_span_processor(processor)
         if exporter is not None:
             self.provider.add_span_processor(BatchSpanProcessor(exporter) if batch else SimpleSpanProcessor(exporter))
         self.otel = self.provider.get_tracer("agent_tracer")
-        self.capture_content = capture_content
         self.masker = masker or (lambda value: value)
         self.price_table = price_table
         self.runs: list[Run] = []
 
     @contextmanager
     def run(self, agent: str, budget: Any = None, run_id: str | None = None) -> Iterator[Run]:
+        from .guard import Guard, RunStopped
+
         run = Run(run_id or uuid.uuid4().hex[:16], agent, self, budget)
         if budget is not None:
-            from .guard import Guard
-
             run.guard = Guard(budget, run)
         attrs = {sc.OPERATION: sc.OP_INVOKE_AGENT, sc.AGENT_NAME: agent, sc.RUN_ID: run.id}
-        if budget is not None and getattr(budget, "usd", None) is not None:
-            attrs[sc.BUDGET_USD] = budget.usd
-        if budget is not None and getattr(budget, "steps", None) is not None:
-            attrs[sc.BUDGET_STEPS] = budget.steps
+        for key, value in ((sc.BUDGET_USD, getattr(budget, "usd", None)), (sc.BUDGET_STEPS, getattr(budget, "steps", None))):
+            if value is not None:
+                attrs[key] = value
         token = _current.set(run)
-        with self.otel.start_as_current_span(f"invoke_agent {agent}", kind=SpanKind.INTERNAL, attributes=attrs) as span:
+        with self.otel.start_as_current_span(f"invoke_agent {agent}", kind=SpanKind.INTERNAL, attributes=attrs,
+                                             record_exception=False, set_status_on_exception=False) as span:
             try:
                 yield run
+            except RunStopped as stop:
+                run.end_reason = f"stopped: {stop.limit}"
+                raise
             except Exception as exc:
-                from .guard import RunStopped
-
-                if isinstance(exc, RunStopped):
-                    run.end_reason = f"stopped: {exc.limit}"
-                    raise
                 run.end_reason = f"error: {type(exc).__name__}"
                 span.set_status(Status(StatusCode.ERROR, str(exc)[:200]))
                 span.set_attribute(sc.ERROR_TYPE, type(exc).__name__)
@@ -170,95 +197,283 @@ class Tracer:
         self.provider.shutdown()
 
     # ---- content -----------------------------------------------------
-    def content(self, value: Any) -> str | None:
-        """Masked content as JSON, or None when content capture is off."""
-        if not self.capture_content:
-            return None
-        return json.dumps(self.masker(value), ensure_ascii=False, default=str)
+    def attach(self, span: Span, attributes: dict[str, Any]) -> None:
+        """Attach content attributes to the span, an event, both or neither, per the capture mode."""
+        if self.capture == "no_content":
+            return
+        encoded = {k: json.dumps(self.masker(v), ensure_ascii=False, default=str) for k, v in attributes.items() if v not in (None, [], {})}
+        if not encoded:
+            return
+        if self.capture in ("span_only", "span_and_event"):
+            span.set_attributes(encoded)
+        if self.capture in ("event_only", "span_and_event"):
+            span.add_event(DETAILS_EVENT, encoded)
 
 
 def current_run() -> Run | None:
     return _current.get()
 
 
-def traced_model(fn: Callable | None = None, *, provider: str | None = None, model_arg: str = "model", messages_arg: str = "messages", max_tokens: int = 16_000):
+def _span_id(span: Span) -> str:
+    return format(span.get_span_context().span_id, "016x")
+
+
+def _error(span: Span, exc: BaseException) -> None:
+    span.set_status(Status(StatusCode.ERROR, str(exc)[:200]))
+    span.set_attribute(sc.ERROR_TYPE, type(exc).__name__)
+
+
+# ---- model calls ---------------------------------------------------------
+class _ModelCall:
+    """One traced model call: the guard check, the span, and the totals."""
+
+    def __init__(self, run: Run, opts: dict[str, Any], signature: inspect.Signature, args: tuple, kwargs: dict[str, Any]):
+        self.run, self.opts = run, opts
+        bound = signature.bind_partial(*args, **kwargs)  # bound once, so the model can be swapped by name or by position
+        arguments = bound.arguments
+        model_arg = opts["model_arg"]
+        requested = run.model_override or arguments.get(model_arg) or "unknown"
+        prov, _, model = requested.partition(":") if ":" in requested else (opts["provider"] or "unknown", "", requested)
+        if run.model_override and model_arg in signature.parameters:
+            arguments[model_arg] = run.model_override  # an earlier downgrade holds for the rest of the run
+        param = signature.parameters.get("max_tokens")
+        fallback = param.default if param is not None and param.default is not inspect.Parameter.empty else opts["max_tokens"]
+        self.max_tokens = arguments.get("max_tokens", fallback)  # the guard's worst case assumes the whole allowance is used
+        self.declares_max_tokens = param is not None
+        self.system = arguments.get(opts["system_arg"]) or opts["system"]
+        self.tools = arguments.get(opts["tools_arg"]) or opts["tools"]
+        self.decision = None
+        if run.guard is not None:
+            counted = opts["count_tokens"](arguments) if opts["count_tokens"] else None
+            sent = {"system": self.system, "messages": arguments.get(opts["messages_arg"]), "tools": self.tools}
+            decision = self.decision = run.guard.before_model_call(prov, model, sent, self.max_tokens, counted)
+            if decision.model:
+                run.model_override = decision.model
+                prov, _, model = decision.model.partition(":")
+                if model_arg in signature.parameters:
+                    arguments[model_arg] = decision.model
+        self.args, self.kwargs = bound.args, bound.kwargs
+        self.provider, self.model, self.arguments = prov, model, arguments
+        self.span: Span | None = None
+        self.t0 = 0.0
+
+    def start(self) -> Span:
+        run, opts = self.run, self.opts
+        op = sc.OP_GENERATE_CONTENT if self.provider == "gemini" else sc.OP_CHAT
+        attrs = {sc.OPERATION: op, sc.PROVIDER: sc.PROVIDER_VALUES.get(self.provider, self.provider), sc.REQUEST_MODEL: self.model,
+                 sc.RUN_ID: run.id, sc.STEP: run.steps + 1}
+        if self.declares_max_tokens and isinstance(self.max_tokens, int):
+            attrs[sc.REQUEST_MAX_TOKENS] = self.max_tokens
+        if self.decision is not None and self.decision.reserved_usd is not None:
+            attrs[sc.RESERVED_USD] = round(self.decision.reserved_usd, 8)
+        if self.decision is not None and self.decision.input_estimate is not None:
+            attrs[sc.RESERVED_INPUT_TOKENS] = self.decision.input_estimate
+        self.span = run.tracer.otel.start_span(f"{op} {self.model}", kind=SpanKind.CLIENT, attributes=attrs)
+        if diff := run.take_diff():
+            self.span.set_attribute(sc.STATE_DIFF, json.dumps(diff, default=str))
+        if run.tracer.capture != "no_content":
+            run.tracer.attach(self.span, {
+                sc.INPUT_MESSAGES: msg.input_messages(self.arguments.get(opts["messages_arg"])),
+                sc.SYSTEM_INSTRUCTIONS: [{"type": "text", "content": self.system}] if isinstance(self.system, str) else self.system,
+                sc.TOOL_DEFINITIONS: msg.tool_definitions(self.tools),
+            })
+        self.t0 = time.monotonic()
+        return self.span
+
+    def fail(self, exc: BaseException) -> None:
+        _error(self.span, exc)
+        self.span.end()
+
+    def finish(self, result: Any) -> None:
+        run, span = self.run, self.span
+        reply: Reply = from_response(result, self.provider)
+        usd, source = cost(reply, self.model, table=run.tracer.price_table)
+        t = reply.tokens
+        span.set_attributes({sc.INPUT_TOKENS: t.input, sc.OUTPUT_TOKENS: t.output, sc.CACHE_READ_TOKENS: t.cache_read,
+                             sc.CACHE_WRITE_TOKENS: t.cache_write, sc.REASONING_TOKENS: t.reasoning,
+                             sc.COST_SOURCE: source, sc.COST_KNOWN: usd is not None})
+        if reply.response_model:
+            span.set_attribute(sc.RESPONSE_MODEL, reply.response_model)
+        if reply.response_id:
+            span.set_attribute(sc.RESPONSE_ID, reply.response_id)
+        if reply.finish_reason:
+            span.set_attribute(sc.FINISH_REASONS, [str(reply.finish_reason)])
+        if usd is not None:
+            span.set_attribute(sc.COST_USD, round(usd, 8))
+        if run.tracer.capture != "no_content":
+            run.tracer.attach(span, {sc.OUTPUT_MESSAGES: msg.output_messages(result, reply.finish_reason)})
+        run.steps += 1
+        run.input_tokens += t.input
+        run.output_tokens += t.output
+        if usd is None:
+            run.cost_known = False
+        else:
+            run.cost_usd += usd
+        run.ledger.append(LedgerRow(run.steps, "model", self.model, self.t0 - run.started, (time.monotonic() - self.t0) * 1000,
+                                    t.input, t.output, usd, run.total_usd, source, _span_id(span)))
+        span.end()
+
+
+def _usage_of(chunk: Any, provider: str) -> bool:
+    try:
+        reply = from_response(chunk, provider)
+    except (TypeError, AttributeError):
+        return False
+    return reply.tokens.input > 0 or reply.tokens.output > 0
+
+
+def traced_model(fn: Callable | None = None, *, provider: str | None = None, model_arg: str = "model", messages_arg: str = "messages",
+                 tools_arg: str = "tools", system_arg: str = "system", tools: Any = None, system: Any = None, max_tokens: int = 16_000,
+                 count_tokens: Callable[[dict[str, Any]], int] | None = None):
     """Trace a model call. The function returns an agentllm Response or a provider's raw response.
 
-    `model` names the model as "provider:model" or just the model id with `provider=` given.
+    The model is named as "provider:model", or as the bare model id with `provider=` given.
+    `tools` and `system` describe what the function sends when they are not its arguments.
+    `max_tokens` is the fallback for the guard's worst-case estimate when the function has no max_tokens argument.
+    `count_tokens(arguments)` returns the exact input tokens (for example from a provider's token-counting
+    endpoint); without it the guard over-estimates from the size of what is sent.
     """
+    opts = {"provider": provider, "model_arg": model_arg, "messages_arg": messages_arg, "tools_arg": tools_arg, "system_arg": system_arg,
+            "tools": tools, "system": system, "max_tokens": max_tokens, "count_tokens": count_tokens}
 
     def wrap(func: Callable) -> Callable:
         signature = inspect.signature(func)
+
+        if inspect.isasyncgenfunction(func):
+            @functools.wraps(func)
+            async def agen_wrapper(*args, **kwargs):
+                run = current_run()
+                if run is None:
+                    async for chunk in func(*args, **kwargs):
+                        yield chunk
+                    return
+                call = _ModelCall(run, opts, signature, args, kwargs)
+                span, last = call.start(), None
+                try:
+                    with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                        async for chunk in func(*call.args, **call.kwargs):
+                            if _usage_of(chunk, call.provider):
+                                last = chunk
+                            yield chunk
+                except BaseException as exc:
+                    call.fail(exc)
+                    raise
+                if last is None:
+                    call.fail(ValueError("the stream ended without usage"))
+                    raise ValueError("the stream ended without a chunk that carries usage; enable usage in the stream options")
+                call.finish(last)
+
+            return agen_wrapper
+
+        if inspect.isgeneratorfunction(func):
+            @functools.wraps(func)
+            def gen_wrapper(*args, **kwargs):
+                run = current_run()
+                if run is None:
+                    return (yield from func(*args, **kwargs))
+                call = _ModelCall(run, opts, signature, args, kwargs)
+                span, last = call.start(), None
+                try:
+                    with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                        stream = func(*call.args, **call.kwargs)
+                        while True:
+                            try:
+                                chunk = next(stream)
+                            except StopIteration as done:
+                                if done.value is not None:
+                                    last = done.value  # the full response, returned at the end of the stream
+                                break
+                            if _usage_of(chunk, call.provider):
+                                last = chunk
+                            yield chunk
+                except BaseException as exc:
+                    call.fail(exc)
+                    raise
+                if last is None:
+                    call.fail(ValueError("the stream ended without usage"))
+                    raise ValueError("the stream ended without usage; return the final message or enable usage in the stream options")
+                call.finish(last)
+                return last
+
+            return gen_wrapper
+
+        if inspect.iscoroutinefunction(func):
+            @functools.wraps(func)
+            async def async_wrapper(*args, **kwargs):
+                run = current_run()
+                if run is None:
+                    return await func(*args, **kwargs)
+                call = _ModelCall(run, opts, signature, args, kwargs)
+                span = call.start()
+                try:
+                    with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                        result = await func(*call.args, **call.kwargs)
+                except BaseException as exc:
+                    call.fail(exc)
+                    raise
+                call.finish(result)
+                return result
+
+            return async_wrapper
 
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
             run = current_run()
             if run is None:
                 return func(*args, **kwargs)
-            # Bind to the signature once, so the model can be swapped whether it was passed by position or by name.
-            bound = signature.bind_partial(*args, **kwargs)
-            requested = run.model_override or bound.arguments.get(model_arg) or "unknown"
-            prov, _, model = requested.partition(":") if ":" in requested else (provider or "unknown", "", requested)
-            if run.model_override and model_arg in signature.parameters:
-                bound.arguments[model_arg] = run.model_override  # an earlier downgrade holds for the rest of the run
-            if run.guard is not None:
-                messages = bound.arguments.get(messages_arg)
-                decision = run.guard.before_model_call(prov, model, messages, bound.arguments.get("max_tokens", max_tokens))
-                if decision.model:  # downgraded for the rest of the run
-                    run.model_override = decision.model
-                    prov, _, model = decision.model.partition(":")
-                    if model_arg in signature.parameters:
-                        bound.arguments[model_arg] = decision.model
-            args, kwargs = bound.args, bound.kwargs
-            op = sc.OP_GENERATE_CONTENT if prov == "gemini" else sc.OP_CHAT
-            attrs = {sc.OPERATION: op, sc.PROVIDER: sc.PROVIDER_VALUES.get(prov, prov), sc.REQUEST_MODEL: model, sc.RUN_ID: run.id, sc.STEP: run.steps + 1}
-            t0 = time.monotonic()
-            with run.tracer.otel.start_as_current_span(f"{op} {model}", kind=SpanKind.CLIENT, attributes=attrs) as span:
-                if diff := run._take_diff():
-                    span.set_attribute(sc.STATE_DIFF, json.dumps(diff, default=str))
-                content = run.tracer.content(bound.arguments.get(messages_arg))
-                if content:
-                    span.set_attribute(sc.INPUT_MESSAGES, content)
-                try:
-                    result = func(*args, **kwargs)
-                except Exception as exc:
-                    span.set_status(Status(StatusCode.ERROR, str(exc)[:200]))
-                    span.set_attribute(sc.ERROR_TYPE, type(exc).__name__)
-                    raise
-                reply: Reply = from_response(result, prov)
-                usd, source = cost(reply, model, table=run.tracer.price_table)
-                t = reply.tokens
-                for key, value in ((sc.INPUT_TOKENS, t.input), (sc.OUTPUT_TOKENS, t.output), (sc.CACHE_READ_TOKENS, t.cache_read),
-                                   (sc.CACHE_WRITE_TOKENS, t.cache_write), (sc.REASONING_TOKENS, t.reasoning)):
-                    span.set_attribute(key, value)
-                if reply.response_model:
-                    span.set_attribute(sc.RESPONSE_MODEL, reply.response_model)
-                if reply.response_id:
-                    span.set_attribute(sc.RESPONSE_ID, reply.response_id)
-                if reply.finish_reason:
-                    span.set_attribute(sc.FINISH_REASONS, [str(reply.finish_reason)])
-                span.set_attribute(sc.COST_SOURCE, source)
-                span.set_attribute(sc.COST_KNOWN, usd is not None)
-                if usd is not None:
-                    span.set_attribute(sc.COST_USD, round(usd, 8))
-                out = run.tracer.content(getattr(result, "text", None))
-                if out:
-                    span.set_attribute(sc.OUTPUT_MESSAGES, out)
-                run.steps += 1
-                run.input_tokens += t.input
-                run.output_tokens += t.output
-                if usd is None:
-                    run.cost_known = False
-                else:
-                    run.cost_usd += usd
-                run.ledger.append(LedgerRow(run.steps, "model", model, t0 - run.started, (time.monotonic() - t0) * 1000,
-                                            t.input, t.output, usd, run.cost_usd if run.cost_known else None, source,
-                                            format(span.get_span_context().span_id, "016x")))
-                return result
+            call = _ModelCall(run, opts, signature, args, kwargs)
+            span = call.start()
+            try:
+                with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                    result = func(*call.args, **call.kwargs)
+            except BaseException as exc:
+                call.fail(exc)
+                raise
+            call.finish(result)
+            return result
 
         return wrapper
 
     return wrap(fn) if fn is not None else wrap
+
+
+# ---- tool calls ----------------------------------------------------------
+class _ToolCall:
+    def __init__(self, run: Run, tool: str, signature: inspect.Signature, call_id_arg: str, takes_call_id: bool, args: tuple, kwargs: dict[str, Any]):
+        self.run, self.tool = run, tool
+        self.call_id = kwargs.get(call_id_arg) if takes_call_id else kwargs.pop(call_id_arg, None)
+        self.args, self.kwargs = args, kwargs
+        self.arguments = {k: v for k, v in signature.bind_partial(*args, **kwargs).arguments.items() if k != call_id_arg}
+        if run.guard is not None:
+            run.guard.before_tool_call(tool, self.arguments)
+
+    def start(self) -> Span:
+        run = self.run
+        attrs = {sc.OPERATION: sc.OP_EXECUTE_TOOL, sc.TOOL_NAME: self.tool, sc.TOOL_TYPE: "function", sc.RUN_ID: run.id}
+        if self.call_id:
+            attrs[sc.TOOL_CALL_ID] = str(self.call_id)
+        self.span = run.tracer.otel.start_span(f"execute_tool {self.tool}", kind=SpanKind.INTERNAL, attributes=attrs)
+        run.tracer.attach(self.span, {sc.TOOL_ARGUMENTS: self.arguments})
+        self.t0 = time.monotonic()
+        return self.span
+
+    def _row(self, detail: str) -> None:
+        run = self.run
+        run.ledger.append(LedgerRow(run.steps, "tool", self.tool, self.t0 - run.started, (time.monotonic() - self.t0) * 1000,
+                                    total_usd=run.total_usd, detail=detail, span_id=_span_id(self.span)))
+
+    def fail(self, exc: BaseException) -> None:
+        _error(self.span, exc)
+        self.span.add_event(sc.TOOL_EXCEPTION_EVENT, {"exception.type": type(exc).__name__, "exception.message": str(exc)[:500]})
+        self._row(f"error: {exc}")
+        self.span.end()
+
+    def finish(self, result: Any) -> None:
+        self.run.tracer.attach(self.span, {sc.TOOL_RESULT: result})
+        if self.run.guard is not None:
+            self.run.guard.after_tool_call(self.tool, self.arguments, result)
+        self._row(json.dumps(self.arguments, default=str)[:120])
+        self.span.end()
 
 
 def traced_tool(fn: Callable | None = None, *, name: str | None = None, call_id_arg: str = "call_id"):
@@ -266,43 +481,49 @@ def traced_tool(fn: Callable | None = None, *, name: str | None = None, call_id_
 
     def wrap(func: Callable) -> Callable:
         tool = name or func.__name__
-        takes_call_id = call_id_arg in inspect.signature(func).parameters
+        signature = inspect.signature(func)
+        takes_call_id = call_id_arg in signature.parameters
+
+        def begin(args, kwargs) -> _ToolCall | None:
+            run = current_run()
+            if run is None:
+                if not takes_call_id:
+                    kwargs.pop(call_id_arg, None)
+                return None
+            return _ToolCall(run, tool, signature, call_id_arg, takes_call_id, args, kwargs)
+
+        if inspect.iscoroutinefunction(func):
+            @functools.wraps(func)
+            async def async_wrapper(*args, **kwargs):
+                call = begin(args, kwargs)
+                if call is None:
+                    return await func(*args, **kwargs)
+                span = call.start()
+                try:
+                    with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                        result = await func(*call.args, **call.kwargs)
+                except Exception as exc:
+                    call.fail(exc)
+                    raise
+                call.finish(result)
+                return result
+
+            return async_wrapper
 
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            run = current_run()
-            call_id = kwargs.get(call_id_arg) if takes_call_id else kwargs.pop(call_id_arg, None)
-            if run is None:
+            call = begin(args, kwargs)
+            if call is None:
                 return func(*args, **kwargs)
-            bound = inspect.signature(func).bind_partial(*args, **kwargs).arguments
-            arguments = {k: v for k, v in bound.items() if k != call_id_arg}
-            if run.guard is not None:
-                run.guard.before_tool_call(tool, arguments)
-            attrs = {sc.OPERATION: sc.OP_EXECUTE_TOOL, sc.TOOL_NAME: tool, sc.TOOL_TYPE: "function", sc.RUN_ID: run.id}
-            if call_id:
-                attrs[sc.TOOL_CALL_ID] = str(call_id)
-            t0 = time.monotonic()
-            with run.tracer.otel.start_as_current_span(f"execute_tool {tool}", kind=SpanKind.INTERNAL, attributes=attrs) as span:
-                content = run.tracer.content(arguments)
-                if content:
-                    span.set_attribute(sc.TOOL_ARGUMENTS, content)
-                try:
-                    result = func(*args, **kwargs)
-                except Exception as exc:
-                    span.set_status(Status(StatusCode.ERROR, str(exc)[:200]))
-                    span.set_attribute(sc.ERROR_TYPE, type(exc).__name__)
-                    span.add_event(sc.TOOL_EXCEPTION_EVENT, {"exception.type": type(exc).__name__, "exception.message": str(exc)[:500]})
-                    run.ledger.append(LedgerRow(run.steps, "tool", tool, t0 - run.started, (time.monotonic() - t0) * 1000,
-                                                detail=f"error: {exc}", total_usd=run.cost_usd if run.cost_known else None,
-                                                span_id=format(span.get_span_context().span_id, "016x")))
-                    raise
-                out = run.tracer.content(result)
-                if out:
-                    span.set_attribute(sc.TOOL_RESULT, out)
-                run.ledger.append(LedgerRow(run.steps, "tool", tool, t0 - run.started, (time.monotonic() - t0) * 1000,
-                                            total_usd=run.cost_usd if run.cost_known else None,
-                                            detail=json.dumps(arguments, default=str)[:120], span_id=format(span.get_span_context().span_id, "016x")))
-                return result
+            span = call.start()
+            try:
+                with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                    result = func(*call.args, **call.kwargs)
+            except Exception as exc:
+                call.fail(exc)
+                raise
+            call.finish(result)
+            return result
 
         return wrapper
 
