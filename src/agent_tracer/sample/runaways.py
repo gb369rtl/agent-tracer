@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import random
+import time
 
 from agent_tracer.llm import Request, ScriptedLLM, Turn
 
@@ -24,17 +26,25 @@ def sent_tokens(system: str, messages, tools) -> int:
 class Priced(ScriptedLLM):
     """A scripted model reported as a real priced model, so the price table applies."""
 
-    def __init__(self, script, provider: str = "anthropic", model: str = "claude-opus-5-5", count_input: bool = True):
+    def __init__(self, script, provider: str = "anthropic", model: str = "claude-opus-5-5", count_input: bool = True,
+                 latency: tuple[float, float] | None = None, seed: int = 7):
         super().__init__(script, model=model)
         self.reported_provider = provider
         self.count_input = count_input
+        self.latency = latency  # seconds, (shortest, longest): the demo's calls take time like real ones
+        self.rng = random.Random(seed)
 
-    def complete(self, **kwargs):
+    accepts_model = True  # the sample agent passes the model it was asked for, so a downgrade shows in the reply
+
+    def complete(self, model: str | None = None, **kwargs):
+        if self.latency:
+            time.sleep(self.rng.uniform(*self.latency))
         resp = super().complete(**kwargs)
         usage = dataclasses.replace(resp.usage, cost_usd=None, cost_source="unknown")
         if self.count_input:
             usage = dataclasses.replace(usage, input_tokens=sent_tokens(kwargs.get("system", ""), kwargs.get("messages"), kwargs.get("tools")))
-        return dataclasses.replace(resp, provider=self.reported_provider, model=self.model, usage=usage)
+        provider, _, name = (model or f"{self.reported_provider}:{self.model}").rpartition(":")
+        return dataclasses.replace(resp, provider=provider or self.reported_provider, model=name, usage=usage)
 
 
 def _counter():

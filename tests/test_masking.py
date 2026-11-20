@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from sample_agent import lookup_order, search
+from agent_tracer.sample.agent import lookup_order, search
 
 from agent_tracer import semconv as sc
 from agent_tracer.masking import _luhn, chain, drop_keys, redact, sizes_only

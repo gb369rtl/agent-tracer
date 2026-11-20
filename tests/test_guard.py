@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from runaways import big_spender, endless_steps, growing_context, healthy, poller, tool_loop
-from sample_agent import run_agent
+from agent_tracer.sample.runaways import big_spender, endless_steps, growing_context, healthy, poller, tool_loop
+from agent_tracer.sample.agent import run_agent
 
 from agent_tracer import semconv as sc
 from agent_tracer.guard import Budget, RunStopped
@@ -35,7 +35,7 @@ def test_a_looping_agent_is_blocked_once_then_stopped():
 
 
 def test_polling_that_sees_progress_is_not_a_loop():
-    import sample_agent
+    import agent_tracer.sample.agent as sample_agent
 
     progress = iter(range(100))
     llm = poller(polls=12)

@@ -7,8 +7,8 @@ import json
 
 import pytest
 from receiver import Receiver
-from runaways import healthy
-from sample_agent import run_agent
+from agent_tracer.sample.runaways import healthy
+from agent_tracer.sample.agent import run_agent
 
 from agent_tracer import export
 from agent_tracer import semconv as sc

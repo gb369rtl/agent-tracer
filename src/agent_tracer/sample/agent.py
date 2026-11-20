@@ -19,7 +19,8 @@ SYSTEM = "You are a support agent."
 
 @traced_model(system=SYSTEM, tools=TOOLS)
 def call_model(messages, model, llm: LLM, max_tokens: int = 4000):
-    return llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=max_tokens)
+    extra = {"model": model} if getattr(llm, "accepts_model", False) else {}  # a real agent would pick its client by model
+    return llm.complete(system=SYSTEM, messages=messages, tools=TOOLS, max_tokens=max_tokens, **extra)
 
 
 @traced_tool
