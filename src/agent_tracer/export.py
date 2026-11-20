@@ -1,0 +1,221 @@
+"""Where spans go: any OTLP/HTTP backend, Langfuse, or a run file on disk.
+
+Spans are encoded once as an OTLP ExportTraceServiceRequest. The same request
+becomes a protobuf body for a backend, or one line of OTLP JSON for a file (the
+OpenTelemetry file format, which trajectory-gate reads to turn a run into a
+test case).
+
+Vendor-specific attributes are added here, on the way out, and never on the
+spans themselves: the spans stay plain OpenTelemetry, and each destination gets
+what it understands. Langfuse is the one that needs help: it has no standard
+cost attribute to read, so cost is copied into langfuse.observation.cost_details
+and model calls are marked as generations.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+from google.protobuf import json_format
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+from . import semconv as sc
+
+Mapping = Callable[[ExportTraceServiceRequest], None]
+
+
+# ---- encoding ------------------------------------------------------------
+def encode(spans: Sequence[ReadableSpan]) -> ExportTraceServiceRequest:
+    return encode_spans(spans)
+
+
+_ID_KEYS = ("traceId", "spanId", "parentSpanId")
+
+
+def _ids(obj: Any, convert: Callable[[str], str]) -> Any:
+    """Rewrite trace and span ids wherever they occur (spans and their links)."""
+    if isinstance(obj, dict):
+        return {k: convert(v) if k in _ID_KEYS and isinstance(v, str) and v else _ids(v, convert) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_ids(x, convert) for x in obj]
+    return obj
+
+
+def to_json_line(request: ExportTraceServiceRequest) -> str:
+    """OTLP JSON as the OTLP specification defines it, which differs from protobuf's own JSON mapping in two
+    ways: trace and span ids are hex strings, not base64, and enums are integers, not names."""
+    data = json_format.MessageToDict(request, use_integers_for_enums=True)
+    return json.dumps(_ids(data, lambda v: base64.b64decode(v).hex()), separators=(",", ":"))
+
+
+def from_json_line(line: str) -> ExportTraceServiceRequest:
+    data = _ids(json.loads(line), lambda v: base64.urlsafe_b64encode(bytes.fromhex(v)).decode())  # protobuf parses bytes as URL-safe base64
+    return json_format.ParseDict(data, ExportTraceServiceRequest())
+
+
+def span_ids(request: ExportTraceServiceRequest) -> list[str]:
+    return [s.span_id.hex() for rs in request.resource_spans for ss in rs.scope_spans for s in ss.spans]
+
+
+def _attr(span: Any, key: str) -> Any:
+    for kv in span.attributes:
+        if kv.key == key:
+            v = kv.value
+            return getattr(v, v.WhichOneof("value")) if v.WhichOneof("value") else None
+    return None
+
+
+def _set(span: Any, key: str, value: str) -> None:
+    span.attributes.append(KeyValue(key=key, value=AnyValue(string_value=value)))
+
+
+# ---- Langfuse ------------------------------------------------------------
+def langfuse_mapping(request: ExportTraceServiceRequest) -> None:
+    """Add the attributes Langfuse reads, so it shows this library's cost instead of recomputing its own."""
+    for rs in request.resource_spans:
+        for ss in rs.scope_spans:
+            for span in ss.spans:
+                op = _attr(span, sc.OPERATION)
+                run_id = _attr(span, sc.RUN_ID)
+                if run_id:
+                    _set(span, "langfuse.session.id", str(run_id))
+                if op in (sc.OP_CHAT, sc.OP_GENERATE_CONTENT):
+                    _set(span, "langfuse.observation.type", "generation")
+                    usd = _attr(span, sc.COST_USD)
+                    if usd is not None:
+                        _set(span, "langfuse.observation.cost_details", json.dumps({"total": usd}))
+                elif op == sc.OP_EXECUTE_TOOL:
+                    _set(span, "langfuse.observation.type", "tool")
+                elif op == sc.OP_INVOKE_AGENT:
+                    _set(span, "langfuse.observation.type", "agent")
+                    _set(span, "langfuse.trace.name", str(_attr(span, sc.AGENT_NAME) or "agent"))
+
+
+# ---- destinations --------------------------------------------------------
+@dataclass
+class Destination:
+    """An OTLP/HTTP endpoint for traces, with its headers and its vendor mapping."""
+
+    name: str
+    endpoint: str  # the full traces URL, ending in /v1/traces
+    headers: dict[str, str] = field(default_factory=dict)
+    mapping: Mapping | None = None
+    timeout: float = 10.0
+
+    def __repr__(self) -> str:  # never print credentials
+        return f"Destination({self.name!r}, {self.endpoint!r})"
+
+    def body(self, request: ExportTraceServiceRequest) -> bytes:
+        if self.mapping is not None:
+            copy = ExportTraceServiceRequest()
+            copy.CopyFrom(request)
+            self.mapping(copy)
+            request = copy
+        return request.SerializeToString()
+
+    def post(self, request: ExportTraceServiceRequest, client: httpx.Client | None = None) -> None:
+        """Send one request. Raises on any failure, so the caller decides whether to retry."""
+        headers = {"Content-Type": "application/x-protobuf", **self.headers}
+        if client is not None:
+            response = client.post(self.endpoint, content=self.body(request), headers=headers, timeout=self.timeout)
+        else:
+            response = httpx.post(self.endpoint, content=self.body(request), headers=headers, timeout=self.timeout)
+        if response.status_code >= 300:
+            raise ConnectionError(f"{self.name} answered {response.status_code}: {response.text[:200]}")
+
+
+def otlp(endpoint: str | None = None, headers: dict[str, str] | None = None) -> Destination:
+    """Any OTLP/HTTP collector. Defaults follow the standard OTEL_EXPORTER_OTLP_* variables."""
+    base = endpoint or os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+    url = base if base.rstrip("/").endswith("/v1/traces") else base.rstrip("/") + "/v1/traces"
+    env_headers = os.environ.get("OTEL_EXPORTER_OTLP_HEADERS", "")
+    parsed = dict(h.split("=", 1) for h in env_headers.split(",") if "=" in h)
+    return Destination("otlp", url, {**parsed, **(headers or {})})
+
+
+def jaeger(host: str = "http://localhost:4318") -> Destination:
+    return Destination("jaeger", host.rstrip("/") + "/v1/traces")
+
+
+def phoenix(host: str = "http://localhost:6006") -> Destination:
+    return Destination("phoenix", host.rstrip("/") + "/v1/traces")
+
+
+def langfuse(host: str | None = None, public_key: str | None = None, secret_key: str | None = None) -> Destination:
+    """Langfuse's OTLP endpoint. Keys come from LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY; never pass them in code."""
+    host = host or os.environ.get("LANGFUSE_HOST", "https://cloud.langfuse.com")
+    public_key = public_key or os.environ.get("LANGFUSE_PUBLIC_KEY")
+    secret_key = secret_key or os.environ.get("LANGFUSE_SECRET_KEY")
+    if not public_key or not secret_key:
+        raise RuntimeError("set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY")
+    auth = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
+    headers = {"Authorization": f"Basic {auth}", "x-langfuse-ingestion-version": "4"}
+    return Destination("langfuse", host.rstrip("/") + "/api/public/otel/v1/traces", headers, langfuse_mapping)
+
+
+def from_env() -> Destination | None:
+    """AGENT_TRACER_EXPORT=langfuse|jaeger|phoenix|otlp|none picks the destination."""
+    kind = os.environ.get("AGENT_TRACER_EXPORT", "none").lower()
+    return {"langfuse": langfuse, "jaeger": jaeger, "phoenix": phoenix, "otlp": otlp}.get(kind, lambda: None)()
+
+
+# ---- exporters for the SDK's span processors -----------------------------
+class HttpExporter(SpanExporter):
+    """Send each batch to a destination, retrying a few times. Spans in a batch that still fails are lost:
+    use agent_tracer.spool.DiskSpool where that matters."""
+
+    def __init__(self, destination: Destination, retries: int = 3, backoff: float = 0.5):
+        self.destination, self.retries, self.backoff = destination, retries, backoff
+        self.client = httpx.Client()
+        self._lock = threading.Lock()
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        request = encode(spans)
+        for attempt in range(self.retries + 1):
+            try:
+                with self._lock:
+                    self.destination.post(request, self.client)
+                return SpanExportResult.SUCCESS
+            except (ConnectionError, httpx.HTTPError):
+                if attempt == self.retries:
+                    return SpanExportResult.FAILURE
+                time.sleep(self.backoff * 2**attempt)
+        return SpanExportResult.FAILURE
+
+    def shutdown(self) -> None:
+        self.client.close()
+
+
+class JsonLinesExporter(SpanExporter):
+    """Append each batch as one line of OTLP JSON: the run file."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        line = to_json_line(encode(spans))
+        with self._lock, self.path.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+        return SpanExportResult.SUCCESS
+
+    def shutdown(self) -> None:
+        pass
+
+
+def read_run_file(path: str | Path) -> list[ExportTraceServiceRequest]:
+    return [from_json_line(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
