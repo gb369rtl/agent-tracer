@@ -78,7 +78,7 @@ class DiskSpool(SpanProcessor):
         for seg in self.segments():
             if cp and seg.name < cp["segment"]:
                 continue
-            data = seg.read_bytes()
+            data = _read(seg)
             start = cp["offset"] if cp and seg.name == cp["segment"] else 0
             count += data[start:].count(b"\n")
         return count
@@ -102,17 +102,36 @@ class DiskSpool(SpanProcessor):
             self._file.close()
 
 
-def _read_checkpoint(directory: Path) -> dict | None:
+def _read(segment: Path) -> bytes:
+    """A segment's bytes, or none if the sender has just removed it (sent and retired)."""
     try:
-        return json.loads((directory / CHECKPOINT).read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return None
+        return segment.read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _read_checkpoint(directory: Path) -> dict | None:
+    for _ in range(50):
+        try:
+            return json.loads((directory / CHECKPOINT).read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+        except PermissionError:  # Windows: being replaced by the sender this instant
+            time.sleep(0.002)
+    return None
 
 
 def _write_checkpoint(directory: Path, segment: str, offset: int) -> None:
     tmp = directory / (CHECKPOINT + ".tmp")
     tmp.write_text(json.dumps({"segment": segment, "offset": offset}), encoding="utf-8")
-    os.replace(tmp, directory / CHECKPOINT)
+    for attempt in range(50):
+        try:
+            os.replace(tmp, directory / CHECKPOINT)
+            return
+        except PermissionError:  # Windows will not replace a file another thread has open for reading
+            if attempt == 49:
+                raise
+            time.sleep(0.002)
 
 
 class _Sender:
@@ -142,7 +161,7 @@ class _Sender:
                 self._retire(seg)  # wholly sent earlier
                 continue
             start = cp["offset"] if cp and seg.name == cp["segment"] else 0
-            data = seg.read_bytes()[start:]
+            data = _read(seg)[start:]
             end = data.rfind(b"\n")
             if end < 0:
                 if seg != self.spool.segment:
