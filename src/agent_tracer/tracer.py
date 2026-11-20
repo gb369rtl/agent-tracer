@@ -246,7 +246,7 @@ class _ModelCall:
         if run.guard is not None:
             counted = opts["count_tokens"](arguments) if opts["count_tokens"] else None
             sent = {"system": self.system, "messages": arguments.get(opts["messages_arg"]), "tools": self.tools}
-            decision = self.decision = run.guard.before_model_call(prov, model, sent, self.max_tokens, counted)
+            decision = self.decision = run.guard.before_model_call(prov, model, sent, self.max_tokens, counted, opts["pricing"])
             if decision.model:
                 run.model_override = decision.model
                 prov, _, model = decision.model.partition(":")
@@ -287,7 +287,7 @@ class _ModelCall:
     def finish(self, result: Any) -> None:
         run, span = self.run, self.span
         reply: Reply = from_response(result, self.provider)
-        usd, source = cost(reply, self.model, table=run.tracer.price_table)
+        usd, source = cost(reply, self.model, table=run.tracer.price_table, **self.opts["pricing"])
         t = reply.tokens
         span.set_attributes({sc.INPUT_TOKENS: t.input, sc.OUTPUT_TOKENS: t.output, sc.CACHE_READ_TOKENS: t.cache_read,
                              sc.CACHE_WRITE_TOKENS: t.cache_write, sc.REASONING_TOKENS: t.reasoning,
@@ -324,7 +324,7 @@ def _usage_of(chunk: Any, provider: str) -> bool:
 
 def traced_model(fn: Callable | None = None, *, provider: str | None = None, model_arg: str = "model", messages_arg: str = "messages",
                  tools_arg: str = "tools", system_arg: str = "system", tools: Any = None, system: Any = None, max_tokens: int = 16_000,
-                 count_tokens: Callable[[dict[str, Any]], int] | None = None):
+                 count_tokens: Callable[[dict[str, Any]], int] | None = None, pricing: dict[str, Any] | None = None):
     """Trace a model call. The function returns an agentllm Response or a provider's raw response.
 
     The model is named as "provider:model", or as the bare model id with `provider=` given.
@@ -332,9 +332,11 @@ def traced_model(fn: Callable | None = None, *, provider: str | None = None, mod
     `max_tokens` is the fallback for the guard's worst-case estimate when the function has no max_tokens argument.
     `count_tokens(arguments)` returns the exact input tokens (for example from a provider's token-counting
     endpoint); without it the guard over-estimates from the size of what is sent.
+    `pricing` says how the calls are billed: {"batch": True}, {"inference_geo": "us"}, {"fast": True},
+    {"cache_ttl": "1h"}. The cost and the guard's reservation both use it.
     """
     opts = {"provider": provider, "model_arg": model_arg, "messages_arg": messages_arg, "tools_arg": tools_arg, "system_arg": system_arg,
-            "tools": tools, "system": system, "max_tokens": max_tokens, "count_tokens": count_tokens}
+            "tools": tools, "system": system, "max_tokens": max_tokens, "count_tokens": count_tokens, "pricing": dict(pricing or {})}
 
     def wrap(func: Callable) -> Callable:
         signature = inspect.signature(func)
