@@ -1,0 +1,15 @@
+# Prices per million tokens, in US dollars. A change here is a reviewed change.
+# Each entry applies from `from` (inclusive) until a later entry for the same model.
+# A model missing here gets cost "unknown" on its spans; it is never guessed.
+# Source for the Anthropic rows: platform.claude.com/docs/en/about-claude/pricing (as cached 2026-11-03).
+# cache_write_5m and cache_write_1h are the two cache lifetimes; long_context applies above `threshold` input tokens.
+models:
+  anthropic:claude-opus-5-5:
+    - {from: 2026-01-01, input: 4.00, output: 20.00, cache_read: 0.20, cache_write_5m: 5.00, cache_write_1h: 8.00}
+  anthropic:claude-sonnet-5-5:
+    - {from: 2026-01-01, input: 2.00, output: 10.00, cache_read: 0.10, cache_write_5m: 2.50, cache_write_1h: 4.00}
+  anthropic:claude-haiku-5-5:
+    - {from: 2026-01-01, input: 0.10, output: 0.50, cache_read: null, cache_write_5m: null, cache_write_1h: null,
+       long_context: {threshold: 100000, input: 0.50, output: 2.50}}
+  anthropic:claude-fable-5-2:
+    - {from: 2026-01-01, input: 8.00, output: 40.00, cache_read: 0.20, cache_write_5m: 10.00, cache_write_1h: 16.00}

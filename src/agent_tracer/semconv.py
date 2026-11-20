@@ -1,0 +1,72 @@
+"""Every span attribute name in one place.
+
+The OpenTelemetry GenAI conventions (github.com/open-telemetry/semantic-conventions-genai)
+are still marked Development and have changed this year: for example
+`gen_ai.usage.cache_creation.input_tokens` became `gen_ai.usage.cache_write.input_tokens`.
+Names follow the repository's main branch as of 2026-11-20; when they move, this
+module is the only place to change. Cost and budget are not part of the
+conventions, so they live under this library's own `agent_tracer.*` namespace.
+"""
+
+from __future__ import annotations
+
+SEMCONV_SOURCE = "open-telemetry/semantic-conventions-genai@main (2026-11-20, Development)"
+
+# operations
+OPERATION = "gen_ai.operation.name"
+OP_CHAT = "chat"
+OP_GENERATE_CONTENT = "generate_content"  # Gemini
+OP_EXECUTE_TOOL = "execute_tool"
+OP_INVOKE_AGENT = "invoke_agent"
+
+# model calls
+PROVIDER = "gen_ai.provider.name"
+REQUEST_MODEL = "gen_ai.request.model"
+REQUEST_MAX_TOKENS = "gen_ai.request.max_tokens"
+REQUEST_REASONING_LEVEL = "gen_ai.request.reasoning.level"  # Anthropic maps output_config.effort here
+RESPONSE_MODEL = "gen_ai.response.model"
+RESPONSE_ID = "gen_ai.response.id"
+FINISH_REASONS = "gen_ai.response.finish_reasons"
+INPUT_MESSAGES = "gen_ai.input.messages"  # opt-in content
+OUTPUT_MESSAGES = "gen_ai.output.messages"  # opt-in content
+SYSTEM_INSTRUCTIONS = "gen_ai.system_instructions"  # opt-in content
+TOOL_DEFINITIONS = "gen_ai.tool.definitions"  # opt-in content
+
+# usage: input_tokens includes cached reads and writes, per the conventions
+INPUT_TOKENS = "gen_ai.usage.input_tokens"
+OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
+CACHE_READ_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+CACHE_WRITE_TOKENS = "gen_ai.usage.cache_write.input_tokens"
+REASONING_TOKENS = "gen_ai.usage.reasoning.output_tokens"
+
+# tools
+TOOL_NAME = "gen_ai.tool.name"
+TOOL_CALL_ID = "gen_ai.tool.call.id"
+TOOL_TYPE = "gen_ai.tool.type"
+TOOL_ARGUMENTS = "gen_ai.tool.call.arguments"  # opt-in content
+TOOL_RESULT = "gen_ai.tool.call.result"  # opt-in content, success only
+TOOL_EXCEPTION_EVENT = "gen_ai.execute_tool.exception"
+
+# agent
+AGENT_NAME = "gen_ai.agent.name"
+ERROR_TYPE = "error.type"
+
+# well-known provider values; OpenRouter has none, so this library uses "openrouter"
+PROVIDER_VALUES = {"anthropic": "anthropic", "openai": "openai", "gemini": "gcp.gemini", "openrouter": "openrouter", "scripted": "scripted"}
+
+# this library's own namespace
+RUN_ID = "agent_tracer.run.id"
+COST_USD = "agent_tracer.cost.usd"
+COST_KNOWN = "agent_tracer.cost.known"
+COST_SOURCE = "agent_tracer.cost.source"  # price_table | provider_reported | unknown
+RUN_COST_USD = "agent_tracer.run.cost.usd"
+RUN_STEPS = "agent_tracer.run.steps"
+RUN_END_REASON = "agent_tracer.run.end_reason"
+BUDGET_USD = "agent_tracer.budget.usd"
+BUDGET_STEPS = "agent_tracer.budget.steps"
+GUARD_LIMIT = "agent_tracer.guard.limit"
+GUARD_ACTION = "agent_tracer.guard.action"
+GUARD_VALUE = "agent_tracer.guard.value"
+RESERVED_USD = "agent_tracer.guard.reserved.usd"
+STATE_DIFF = "agent_tracer.state.diff"
+STEP = "agent_tracer.step"
