@@ -3,8 +3,14 @@
 Before a model call it reserves the most that call could cost (every input token
 at the full input price, plus max_tokens of output) and acts if spent plus
 reserved would cross the dollar limit. The limit is therefore never crossed, not
-noticed one call late. It also watches tokens, steps and wall time, and a tool
-called with the same arguments several times in a row (a loop).
+noticed one call late. It also watches tokens, steps and wall time, and loops.
+
+A loop is the same tool called with the same arguments and getting the same
+result several times in a row. The result is part of the fingerprint, so polling
+that sees progress is never flagged. The first time a loop is seen the call is
+blocked: ToolBlocked, an ordinary Exception, goes back to the model as the
+tool's error so it can change course. If the model repeats the call anyway, the
+loop is a limit like any other.
 
 At a limit it does what the budget says:
 - stop: raise RunStopped; the agent loop turns that into a final answer
@@ -19,6 +25,7 @@ run instead of being silently ignored. Every guard action is a span.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,6 +37,10 @@ from . import semconv as sc
 from .costs import estimate
 
 CHARS_PER_TOKEN = 3.0  # deliberately low, so the input estimate errs towards more tokens
+
+
+class ToolBlocked(Exception):
+    """A repeated tool call, refused once. The agent loop reports it to the model like any tool error."""
 
 
 class RunStopped(BaseException):
@@ -47,7 +58,7 @@ class Budget:
     tokens: int | None = None
     steps: int | None = None
     seconds: float | None = None
-    repeated_calls: int | None = 3  # the same tool with the same arguments this many times in a row
+    repeated_calls: int | None = 4  # the same tool, arguments and result this many times in a row
     on_limit: str = "stop"  # stop | downgrade | pause
     downgrade_to: str | None = None  # provider:model, for on_limit="downgrade"
     ask: Callable[[str, Any], bool] | None = None  # for on_limit="pause": return True to continue
@@ -62,15 +73,24 @@ class Budget:
 @dataclass(frozen=True)
 class Decision:
     model: str | None = None  # set when the run moves to a cheaper model
+    reserved_usd: float | None = None  # the worst case the call was allowed to cost
+    input_estimate: int | None = None  # input tokens the reservation assumed
 
 
-def estimate_tokens(messages: Any) -> int:
-    if messages is None:
+def estimate_tokens(content: Any) -> int:
+    """An over-estimate of the input tokens for everything a call sends: system prompt, messages and tool definitions.
+
+    Three characters per token is generous for English and code (about four is
+    typical). It is not an upper bound for every script: Chinese or Japanese text
+    can run near one token per character. Pass an exact count (traced_model's
+    count_tokens=) where that matters.
+    """
+    if content is None:
         return 0
     try:
-        text = json.dumps(messages, default=lambda o: getattr(o, "__dict__", str(o)))
+        text = json.dumps(content, default=lambda o: getattr(o, "__dict__", str(o)))
     except (TypeError, ValueError):
-        text = str(messages)
+        text = str(content)
     return int(len(text) / CHARS_PER_TOKEN) + 1
 
 
@@ -80,6 +100,7 @@ class Guard:
         self.run = run
         self.downgraded = False
         self.lifted: set[str] = set()  # limits a person said to ignore for this run
+        self.blocked: set[str] = set()  # tool calls already refused once
 
     # ---- recording ---------------------------------------------------
     def _span(self, limit: str, value: Any, action: str) -> None:
@@ -112,13 +133,14 @@ class Guard:
         return Decision()  # not reached
 
     # ---- the checks --------------------------------------------------
-    def before_model_call(self, provider: str, model: str, messages: Any, max_tokens: int) -> Decision:
+    def before_model_call(self, provider: str, model: str, content: Any, max_tokens: int, input_tokens: int | None = None) -> Decision:
+        """content is everything the call sends; input_tokens, if given, is an exact count that replaces the estimate."""
         b, run = self.budget, self.run
         if b.seconds is not None and "seconds" not in self.lifted and run.elapsed >= b.seconds:
             self._limit("seconds", round(run.elapsed, 1), f"the time limit of {b.seconds:g}s was reached")
         if b.steps is not None and "steps" not in self.lifted and run.steps >= b.steps:
             self._limit("steps", run.steps, f"the step limit of {b.steps} was reached")
-        needed_in = estimate_tokens(messages)
+        needed_in = input_tokens if input_tokens is not None else estimate_tokens(content)
         if b.tokens is not None and "tokens" not in self.lifted:
             used = run.input_tokens + run.output_tokens
             if used + needed_in + max_tokens > b.tokens:
@@ -135,12 +157,32 @@ class Guard:
                     cheaper = estimate(needed_in, max_tokens, p, m)
                     return cheaper is not None and run.cost_usd + cheaper <= b.usd
 
-                return self._limit("usd", round(run.cost_usd + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
-        return Decision()
+                decision = self._limit("usd", round(run.cost_usd + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
+                if decision.model:
+                    p, _, m = decision.model.partition(":")
+                    return Decision(decision.model, estimate(needed_in, max_tokens, p, m), needed_in)
+            return Decision(None, reserved, needed_in)
+        return Decision(input_estimate=needed_in)
+
+    @staticmethod
+    def call_key(tool: str, arguments: dict[str, Any]) -> str:
+        return tool + json.dumps(arguments, sort_keys=True, separators=(",", ":"), default=str)
 
     def before_tool_call(self, tool: str, arguments: dict[str, Any]) -> None:
-        b, run = self.budget, self.run
-        run.tool_calls.append(tool + json.dumps(arguments, sort_keys=True, default=str))
-        n = b.repeated_calls
-        if n and "repeated_calls" not in self.lifted and len(run.tool_calls) >= n and len(set(run.tool_calls[-n:])) == 1:
-            self._limit("repeated_calls", f"{tool} x{n}", f"{tool} was called with the same arguments {n} times in a row")
+        n = self.budget.repeated_calls
+        if not n or "repeated_calls" in self.lifted:
+            return
+        key = self.call_key(tool, arguments)
+        recent = self.run.tool_calls[-(n - 1):] if n > 1 else []
+        if len(recent) < n - 1 or any(k != key for k, _ in recent) or len({h for _, h in recent}) > 1:
+            return
+        if key not in self.blocked:
+            self.blocked.add(key)
+            self._span("repeated_calls", f"{tool} x{n}", "block")
+            raise ToolBlocked(f"{tool} has returned the same result for the same arguments {n - 1} times in a row; "
+                              "calling it again will not change the answer. Try something else or answer with what you have.")
+        self._limit("repeated_calls", f"{tool} x{n}", f"{tool} was called again with the same arguments after it was blocked")
+
+    def after_tool_call(self, tool: str, arguments: dict[str, Any], result: Any) -> None:
+        digest = hashlib.sha256(json.dumps(result, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        self.run.tool_calls.append((self.call_key(tool, arguments), digest))
