@@ -33,3 +33,6 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
+
+[project.scripts]
+agent-tracer = "agent_tracer.cli:main"

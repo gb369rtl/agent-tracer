@@ -15,10 +15,10 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult  # noqa: E402
-from runaways import endless_steps  # noqa: E402
-from sample_agent import run_agent  # noqa: E402
+from agent_tracer.sample.runaways import endless_steps  # noqa: E402
+from agent_tracer.sample.agent import run_agent  # noqa: E402
 
-import sample_agent  # noqa: E402
+import agent_tracer.sample.agent as sample_agent  # noqa: E402
 from agent_tracer import export  # noqa: E402
 from agent_tracer.spool import DiskSpool  # noqa: E402
 from agent_tracer.tracer import Tracer  # noqa: E402

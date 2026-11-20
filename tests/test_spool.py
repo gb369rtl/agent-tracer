@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 from receiver import Receiver
-from runaways import endless_steps
-from sample_agent import run_agent, search
+from agent_tracer.sample.runaways import endless_steps
+from agent_tracer.sample.agent import run_agent, search
 
 from agent_tracer import export
 from agent_tracer.spool import DiskSpool

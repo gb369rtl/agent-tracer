@@ -6,7 +6,7 @@ import anthropic.types
 import pytest
 from google.genai import types as gtypes
 from openai.types.chat import ChatCompletion
-from sample_agent import call_model, lookup_order, run_agent
+from agent_tracer.sample.agent import call_model, lookup_order, run_agent
 
 from agent_tracer import semconv as sc
 from agent_tracer.costs import cost, from_response

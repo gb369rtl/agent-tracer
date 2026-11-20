@@ -8,7 +8,7 @@ import json
 import anthropic.types
 import pytest
 from openai.types.chat import ChatCompletionChunk
-from sample_agent import run_agent
+from agent_tracer.sample.agent import run_agent
 
 from agent_tracer import semconv as sc
 from agent_tracer.llm import ScriptedLLM, Turn, UserMessage

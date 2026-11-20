@@ -1,0 +1,106 @@
+/* Chart Recorder: a strip-chart recorder on millimetre paper.
+   Colour carries one meaning only: money against the limit (the vermilion pen).
+   Everything else is graphite, and shape tells model calls (filled) from tool calls (outlined). */
+:root {
+  --paper: #FFFFFF; --panel: #F5F6F7;
+  --grid-minor: #FAE1D0; --grid-major: #F0B48C;
+  --ink: #1C1F23; --ink-2: #555C64;
+  --bar-model: #3A4048; --bar-tool: #1C1F23;
+  --cost: #B93A0B; --cost-tint: #FBE3D6;
+  --warn: #94530A; --bar-tint: #E9EBEE; --focus: #1C1F23;
+  --row: 24px; --names: 240px; --drawer: 32vh;
+  --sans: "B612", "Segoe UI", system-ui, sans-serif;
+  --mono: "B612 Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--paper); color: var(--ink); font: 13px/1.4 var(--sans); display: grid; grid-template-rows: auto auto 1fr auto; }
+body.drawer-closed { --drawer: 0px; }
+.num, td.n, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* the run line: one line, no big numbers */
+.runline { display: flex; flex-wrap: wrap; gap: 0 18px; align-items: baseline; padding: 10px 16px 4px; border-bottom: 1px solid var(--bar-tint); }
+.runline b { font-weight: 700; }
+.runline .status { letter-spacing: .08em; text-transform: uppercase; font-size: 12px; padding: 1px 6px; border: 1.5px solid var(--ink); }
+.runline .status.stopped { border-color: var(--cost); color: var(--cost); }
+.runline .over { color: var(--cost); }
+.runline .spark { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--ink-2); font-size: 12px; }
+.verdict { margin: 0; padding: 6px 16px 10px; font-size: 14px; max-width: 110ch; }
+.verdict small { color: var(--ink-2); font-size: 12px; }
+
+/* the desk: recorder 60%, ledger 40% */
+.desk { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); min-height: 0; border-top: 1px solid var(--bar-tint); }
+.strip { overflow: auto; min-height: 0; position: relative; border-right: 1px solid var(--bar-tint); }
+.strip-inner { position: relative; }
+.scale { position: sticky; top: 0; z-index: 3; display: flex; background: var(--paper); border-bottom: 1px solid var(--grid-major); height: 22px; }
+.scale .corner { position: sticky; left: 0; z-index: 4; width: var(--names); flex: none; background: var(--paper); padding: 3px 8px; color: var(--ink-2); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+.scale svg text { font: 11px var(--mono); fill: var(--ink-2); }
+.body { display: flex; }
+.names { position: sticky; left: 0; z-index: 2; width: var(--names); flex: none; background: var(--paper); border-right: 1px solid var(--bar-tint); }
+.names div { height: var(--row); line-height: var(--row); padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; border-left: 3px solid transparent; }
+.names div.tool { padding-left: 20px; }
+.names div.tool::before { content: ""; display: inline-block; width: 8px; border-top: 1px solid var(--ink-2); margin: 0 4px 3px -12px; }
+.names div.guard { color: var(--cost); font-weight: 700; }
+.names div.sel, .ledger tr.sel { background: var(--bar-tint); border-left-color: var(--ink); }
+.names .k { color: var(--ink-2); font-family: var(--mono); font-size: 11px; margin-right: 6px; }
+svg.track { display: block; }
+svg.track .minor { stroke: var(--grid-minor); stroke-width: 1; }
+svg.track .major { stroke: var(--grid-major); stroke-width: 1; }
+svg.track .bar-model { fill: var(--bar-model); }
+svg.track .bar-tool { fill: var(--paper); stroke: var(--bar-tool); stroke-width: 1.5; }
+svg.track .bar-err { stroke: var(--cost); stroke-width: 2; }
+svg.track .x { fill: var(--cost); font: 700 13px var(--sans); }
+svg.track .reserve { fill: var(--cost-tint); opacity: .85; }
+svg.track .pen { fill: none; stroke: var(--cost); stroke-width: 2; stroke-linejoin: round; }
+svg.track .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 6 4; }
+svg.track .limit-label, svg.track .guard-label { fill: var(--cost); font: 12px var(--mono); paint-order: stroke; stroke: var(--paper); stroke-width: 4px; }
+svg.track .guard-line { stroke: var(--cost); stroke-width: 1.5; }
+svg.track .now { stroke: var(--ink); stroke-width: 1; }
+svg.track .hit { fill: transparent; cursor: pointer; }
+svg.track .selrow { fill: var(--bar-tint); opacity: .7; }
+
+/* the ledger */
+.ledger { overflow: auto; min-height: 0; }
+.ledger table { border-collapse: collapse; width: 100%; }
+.ledger th { position: sticky; top: 0; background: var(--paper); text-align: right; font-weight: 400; color: var(--ink-2); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; padding: 4px 6px; border-bottom: 1px solid var(--grid-major); height: 22px; }
+.ledger th.l, .ledger td.l { text-align: left; }
+.ledger td { height: var(--row); padding: 0 6px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--panel); }
+.ledger td.name { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.ledger tr { cursor: pointer; border-left: 3px solid transparent; }
+.ledger tr.guard td { color: var(--cost); }
+.ledger tr.loop td { font-weight: 700; }
+.ledger tr.folded { display: none; }
+.ledger tr.folded.open { display: table-row; color: var(--ink-2); }
+.share { display: inline-block; width: 40px; height: 6px; background: var(--panel); vertical-align: middle; margin-left: 6px; position: relative; }
+.share i { position: absolute; inset: 0 auto 0 0; background: var(--ink-2); }
+
+/* the drawer, as in Perfetto */
+.drawer { height: var(--drawer); overflow: auto; border-top: 2px solid var(--ink); background: var(--panel); padding: 8px 16px 12px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+body.drawer-closed .drawer { display: none; }
+.drawer h2 { grid-column: 1 / -1; margin: 0; font-size: 14px; }
+.drawer h3 { margin: 0 0 4px; font-size: 11px; font-weight: 400; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
+.drawer dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; margin: 0; }
+.drawer dt { color: var(--ink-2); }
+.drawer dd { margin: 0; font-family: var(--mono); text-align: right; }
+.drawer pre { margin: 0; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; background: var(--paper); padding: 6px 8px; border: 1px solid var(--bar-tint); max-height: 24vh; overflow: auto; }
+.diff .before { color: var(--ink-2); text-decoration: line-through; }
+.diff .after { color: var(--ink); font-weight: 700; }
+
+/* the foot: tools that answer "what would have stopped this sooner?" */
+.foot { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; padding: 6px 16px; border-top: 1px solid var(--bar-tint); color: var(--ink-2); font-size: 12px; }
+.foot input { font: 13px var(--mono); width: 7ch; padding: 2px 4px; border: 1.5px solid var(--ink-2); background: var(--paper); color: var(--ink); }
+.foot output { color: var(--ink); }
+.foot code { font: 12px var(--mono); color: var(--ink); background: var(--panel); padding: 2px 6px; }
+.foot button { font: 12px var(--sans); border: 1.5px solid var(--ink); background: var(--paper); padding: 2px 8px; cursor: pointer; }
+.keys { margin-left: auto; }
+.keys kbd { font: 11px var(--mono); border: 1px solid var(--ink-2); padding: 0 4px; }
+
+@media (max-width: 900px) {
+  .desk { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
+  .drawer { grid-template-columns: 1fr; }
+  :root { --names: 150px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  svg.track, .scale svg { transition: width 120ms ease-out; }
+}
