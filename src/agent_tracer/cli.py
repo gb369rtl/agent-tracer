@@ -7,6 +7,7 @@
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
     agent-tracer demo [--out runs/demo.jsonl]     record a few runs of the sample agent, offline
+    agent-tracer measure overhead|runaways|lost-spans|all [--out results/]   the Stage 7 measurements
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
 """
@@ -92,6 +93,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(prog="agent-tracer", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
+    m = sub.add_parser("measure", help="run a measurement and write its results as JSON")
+    m.add_argument("which", choices=("overhead", "runaways", "lost-spans", "all"))
+    m.add_argument("--out", type=Path, default=Path("results"))
+    m.add_argument("--calls", type=int, default=10_000, help="calls per overhead arm")
+    m.add_argument("--repeats", type=int, default=5)
     d = sub.add_parser("demo", help="record a few runs of the sample agent, offline, with no key")
     d.add_argument("--out", type=Path, default=Path("runs/demo.jsonl"))
     for name, help_text in (("runs", "list the runs in a run file"), ("show", "print a run's verdict and ledger"),
@@ -115,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--cases", default="cases/")
     args = p.parse_args(argv)
 
+    if args.command == "measure":
+        return _measure(args)
     if args.command == "demo":
         from .demo import demo
 
@@ -147,6 +155,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"A ${args.usd:.2f} limit would have refused model call {at.step} ({at.name}), with {_usd(spent)} spent.")
     elif args.command == "case":
         print(f"tg import-otel {args.runfile} --case {args.case} --cases {args.cases}   # trace {view.trace_id}")
+    return 0
+
+
+def _measure(args: argparse.Namespace) -> int:
+    import json
+
+    from .measure import lost_spans, machine, overhead, runaways
+
+    jobs = {"overhead": lambda: overhead.measure(args.calls, min(1_000, args.calls), args.repeats),
+            "runaways": runaways.measure, "lost-spans": lost_spans.measure}
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name in jobs if args.which == "all" else [args.which]:
+        print(f"measuring {name} ...", flush=True)
+        result = {"measurement": name, "machine": machine.describe(), "result": jobs[name]()}
+        path = args.out / f"{name}.json"
+        path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(f"wrote {path}")
     return 0
 
 
