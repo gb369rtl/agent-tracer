@@ -472,7 +472,9 @@ class _ToolCall:
         self.run.tracer.attach(self.span, {sc.TOOL_RESULT: result})
         if self.run.guard is not None:
             self.run.guard.after_tool_call(self.tool, self.arguments, result)
-        self._row(json.dumps(self.arguments, default=str)[:120])
+        tracer = self.run.tracer
+        shown = json.dumps(tracer.masker(self.arguments), default=str) if tracer.capture != "no_content" else ", ".join(self.arguments)
+        self._row(shown[:120])  # the local view follows the same content policy as the spans
         self.span.end()
 
 
