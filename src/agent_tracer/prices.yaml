@@ -1,15 +1,29 @@
-# Prices per million tokens, in US dollars. A change here is a reviewed change.
-# Each entry applies from `from` (inclusive) until a later entry for the same model.
-# A model missing here gets cost "unknown" on its spans; it is never guessed.
-# Source for the Anthropic rows: platform.claude.com/docs/en/about-claude/pricing (as cached 2026-11-03).
-# cache_write_5m and cache_write_1h are the two cache lifetimes; long_context applies above `threshold` input tokens.
+# Prices in US dollars per million tokens. A change here is a reviewed change.
+#
+# Each model has dated rows; a row applies from `from` (inclusive) until the next row for that model.
+# A model missing here gets cost "unknown" on its spans. It is never guessed.
+#
+# Token classes: input (uncached), cache_read, cache_write_5m, cache_write_1h, output.
+# Reasoning tokens are billed as output. long_context replaces every class once the
+# prompt is longer than `above` tokens. Server-side tools are priced per use.
+#
+# Source for every Anthropic row: platform.claude.com/docs/en/about-claude/pricing, read 2026-11-19.
+# Rows for OpenAI and Gemini models are added the same way once their figures are checked;
+# until then their calls show cost "unknown" (OpenRouter calls carry their own exact cost).
+providers:
+  anthropic:
+    modifiers:
+      batch: 0.5             # Message Batches: half price on every token class
+      inference_geo_us: 1.1  # inference_geo "us": 1.1x on every token class (4.6 and later models)
+    server_tools:
+      web_search: 10.00      # per 1,000 searches
 models:
   anthropic:claude-opus-5-5:
-    - {from: 2026-01-01, input: 4.00, output: 20.00, cache_read: 0.20, cache_write_5m: 5.00, cache_write_1h: 8.00}
+    - {from: 2026-01-01, input: 4.00, cache_write_5m: 5.00, cache_write_1h: 8.00, cache_read: 0.20, output: 20.00, fast: 2.0}
   anthropic:claude-sonnet-5-5:
-    - {from: 2026-01-01, input: 2.00, output: 10.00, cache_read: 0.10, cache_write_5m: 2.50, cache_write_1h: 4.00}
+    - {from: 2026-01-01, input: 2.00, cache_write_5m: 2.50, cache_write_1h: 4.00, cache_read: 0.10, output: 10.00}
   anthropic:claude-haiku-5-5:
-    - {from: 2026-01-01, input: 0.10, output: 0.50, cache_read: null, cache_write_5m: null, cache_write_1h: null,
-       long_context: {threshold: 100000, input: 0.50, output: 2.50}}
-  anthropic:claude-fable-5-2:
-    - {from: 2026-01-01, input: 8.00, output: 40.00, cache_read: 0.20, cache_write_5m: 10.00, cache_write_1h: 16.00}
+    - {from: 2026-01-01, input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50,
+       long_context: {above: 100000, input: 0.50, cache_write_5m: 0.625, cache_write_1h: 1.00, cache_read: 0.05, output: 2.50}}
+  anthropic:claude-opus-5:
+    - {from: 2026-01-01, input: 5.00, cache_write_5m: 6.25, cache_write_1h: 10.00, cache_read: 0.50, output: 25.00}

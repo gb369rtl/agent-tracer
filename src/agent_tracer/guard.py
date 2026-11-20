@@ -133,7 +133,8 @@ class Guard:
         return Decision()  # not reached
 
     # ---- the checks --------------------------------------------------
-    def before_model_call(self, provider: str, model: str, content: Any, max_tokens: int, input_tokens: int | None = None) -> Decision:
+    def before_model_call(self, provider: str, model: str, content: Any, max_tokens: int, input_tokens: int | None = None,
+                          pricing: dict[str, Any] | None = None) -> Decision:
         """content is everything the call sends; input_tokens, if given, is an exact count that replaces the estimate."""
         b, run = self.budget, self.run
         if b.seconds is not None and "seconds" not in self.lifted and run.elapsed >= b.seconds:
@@ -147,20 +148,21 @@ class Guard:
                 return self._limit("tokens", used, f"the next call could cross the token limit of {b.tokens}",
                                    cheaper_fits=lambda spec: False)
         if b.usd is not None and "usd" not in self.lifted:
-            reserved = estimate(needed_in, max_tokens, provider, model)
+            pricing = pricing or {}
+            reserved = estimate(needed_in, max_tokens, provider, model, **pricing)
             if not run.cost_known or reserved is None:
                 self._stop("usd", "unknown", "this model has no price, so the dollar limit cannot be enforced")
             if run.cost_usd + reserved > b.usd:
 
                 def fits(spec: str) -> bool:
                     p, _, m = spec.partition(":")
-                    cheaper = estimate(needed_in, max_tokens, p, m)
+                    cheaper = estimate(needed_in, max_tokens, p, m, **pricing)
                     return cheaper is not None and run.cost_usd + cheaper <= b.usd
 
                 decision = self._limit("usd", round(run.cost_usd + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
                 if decision.model:
                     p, _, m = decision.model.partition(":")
-                    return Decision(decision.model, estimate(needed_in, max_tokens, p, m), needed_in)
+                    return Decision(decision.model, estimate(needed_in, max_tokens, p, m, **pricing), needed_in)
             return Decision(None, reserved, needed_in)
         return Decision(input_estimate=needed_in)
 
