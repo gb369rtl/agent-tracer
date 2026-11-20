@@ -6,7 +6,7 @@ import base64
 import json
 
 import pytest
-from receiver import Receiver
+from agent_tracer.measure.receiver import Receiver
 from agent_tracer.sample.runaways import healthy
 from agent_tracer.sample.agent import run_agent
 

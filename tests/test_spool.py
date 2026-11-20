@@ -5,10 +5,9 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
-from receiver import Receiver
+from agent_tracer.measure.receiver import Receiver
 from agent_tracer.sample.runaways import endless_steps
 from agent_tracer.sample.agent import run_agent, search
 
@@ -60,8 +59,8 @@ def test_an_outage_longer_than_the_sdk_queue_loses_nothing(backend, tmp_path):
 
 
 def test_a_crashed_process_loses_no_finished_span(backend, tmp_path):
-    child = Path(__file__).with_name("crash_child.py")
-    out = subprocess.run([sys.executable, str(child), str(tmp_path), backend.url, "40"], capture_output=True, text=True, timeout=120)
+    out = subprocess.run([sys.executable, "-m", "agent_tracer.measure.crash_child", str(tmp_path), backend.url, "40"],
+                         capture_output=True, text=True, timeout=120)
     assert out.returncode == 9, out.stderr
     finished = set(out.stdout.split())
     assert len(finished) >= 70  # 39 tool calls and 40 model calls ended before the crash
