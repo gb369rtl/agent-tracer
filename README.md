@@ -38,6 +38,14 @@ with at.run("support-agent", budget=at.Budget(usd=2.00), customer="acme", user="
 
 They go on every span of the run, as `enduser.id` (OpenTelemetry's name for the end user), `agent_tracer.customer.id` and `agent_tracer.tags` (the conventions have no customer attribute). Use ids, not names or email addresses: they are not masked.
 
+A limit for a customer, a user or a whole day, shared by every run and every process on the machine:
+
+```python
+shared = at.SharedBudget("runs/budgets.sqlite", per_customer=50.00, per_user=5.00, overall=200.00)   # dollars a day (UTC)
+with at.run("support-agent", budget=at.Budget(usd=2.00, shared=shared), customer="acme", user="u-1042"):
+    answer = agent.handle(question)
+```
+
 Then `agent-tracer ui` and open http://127.0.0.1:8040. Each span is written to a run file in `./runs` (or `$AGENT_TRACER_RUNS`) as it ends, so the viewer shows the run while it is going, and a crash loses nothing that finished. If the run would cross $2.00, the guard refuses the call and raises `at.RunStopped`. Content (prompts, replies, tool arguments) is not recorded unless you set `AGENT_TRACER_CAPTURE=1`, and is then masked. `@at.traced_tool` does the same for tools. The [Configuration](#configuration) table lists the rest; `at.configure(...)` sets the same things in code.
 
 That block is run by the tests against the Anthropic SDK (with its HTTP call stubbed), so it stays true.
@@ -97,7 +105,7 @@ except RunStopped as stop:
 docker compose up --build
 ```
 
-Then open http://127.0.0.1:8040. No key is needed. A `demo` service fills a volume with runs of the sample support agent recorded with the stand-in model (four ordinary runs, a loop the guard stops, a run the guard moves to Haiku 5.5 and then stops at its dollar limit, a run whose provider fails, and nine ordinary runs dated one and two days back), and writes one more run live over about a minute, so the index shows it running and its timeline grows. Every run is for one of three made-up customers and one of their users, so the costs page has customers, users and days to add up. The `ui` service is the viewer over that volume, published on 127.0.0.1 only. `docker compose down` stops both (`down -v` also deletes the runs).
+Then open http://127.0.0.1:8040. No key is needed. A `demo` service fills a volume with runs of the sample support agent recorded with the stand-in model (four ordinary runs, a loop the guard stops, a run the guard moves to Haiku 5.5 and then stops at its dollar limit, a run whose provider fails, and nine ordinary runs dated one and two days back), and writes one more run live over about a minute, so the index shows it running and its timeline grows. Every run is for one of three made-up customers and one of their users, so the costs page has customers, users and days to add up. Today's runs share a budget (`budgets.sqlite` in the runs folder) that limits the customer bluebell to $0.20 a day, and one more run for bluebell is stopped at that limit. The `ui` service is the viewer over that volume, published on 127.0.0.1 only. `docker compose down` stops both (`down -v` also deletes the runs).
 
 To view your own runs instead:
 
@@ -158,6 +166,7 @@ Everything is optional. Keys come only from the environment and are never writte
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | empty, empty, `https://cloud.langfuse.com` | For `AGENT_TRACER_EXPORT=langfuse` or `export.langfuse()`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | `http://localhost:4318` | For `AGENT_TRACER_EXPORT=otlp` or `export.otlp()`. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | empty | Used only by `agent-tracer demo --model provider:model`. Nothing else here calls a model. |
+| `AGENT_TRACER_BUDGETS` | `<runs>/budgets.sqlite` | The shared budgets file that `SharedBudget()` (with no path), `agent-tracer budgets` and the viewer's costs page use. |
 | `AGENT_TRACER_PORT` | `8040` | The host port compose publishes the viewer on (on 127.0.0.1). |
 | `AGENT_TRACER_LOG_LEVEL` | `warning` | The viewer's server log level. |
 
@@ -165,6 +174,7 @@ Everything is optional. Keys come only from the environment and are never writte
 |---|---|
 | `agent-tracer ui` (`serve` is the same) | `--runs DIR` (default `$AGENT_TRACER_RUNS`, else `./runs`), `--host` (default `127.0.0.1`), `--port` (default `8040`). `serve PATH --run ID` also takes a single run file and prints the link to one run. |
 | `agent-tracer demo` | `--runs DIR`, `--live` (the last run takes about a minute), `--fast` (no simulated latency), `--out FILE` (only the six-run file), `--model provider:model` (one real run instead; $0.25 limit). |
+| `agent-tracer budgets [FILE]` | FILE is a budgets file or the folder holding `budgets.sqlite` (default `$AGENT_TRACER_BUDGETS`, else the runs folder's); `--period YYYY-MM-DD` or `YYYY-MM`. |
 | `agent-tracer costs [RUNS]` | `--by customer\|user\|day` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`). RUNS defaults to the runs folder. |
 
 **Models.** The library calls no model of its own: it traces yours, and the viewer only reads files. Where models do appear:
@@ -196,7 +206,7 @@ There is no checker or judge role in this project.
 
 **A run** opens on the timeline page described below, with a way back. While the run is being written the page reads it every second: the "now" pen advances, bars appear, and the dashed limit is there from the first model call (each model call carries the run's limits, because the run's own span only arrives at its end). A run whose file is removed or replaced while you look at it says so, as does a lost connection; the last picture stays.
 
-**Costs** (the `costs` link at the top) adds up the runs' cost by customer, by user or by day (UTC), with the number of runs, how many the guard stopped, model calls, tokens in and out, and each group's share of the total. It takes the same status filter and search as the index, and each customer, user or day opens the index filtered to its runs. A run with an unpriced model is counted in its group's runs and tokens but not in its dollars, and the figure is shown as `≥`, a lower bound. Keys: `/` search, `C`, `U`, `D` switch between customer, user and day. In the search on both pages, `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26` and `status:stopped` match that field exactly (`customer:` alone finds runs for no customer); other words match anywhere.
+**Costs** (the `costs` link at the top) adds up the runs' cost by customer, by user or by day (UTC), with the number of runs, how many the guard stopped, model calls, tokens in and out, and each group's share of the total. It takes the same status filter and search as the index, and each customer, user or day opens the index filtered to its runs. Under it, when the runs folder holds a shared budgets file (or `AGENT_TRACER_BUDGETS` names one), every shared limit for today is shown with what was spent and is held against it, as a vermilion pen like the runs' own. A run with an unpriced model is counted in its group's runs and tokens but not in its dollars, and the figure is shown as `≥`, a lower bound. Keys: `/` search, `C`, `U`, `D` switch between customer, user and day. In the search on both pages, `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26` and `status:stopped` match that field exactly (`customer:` alone finds runs for no customer); other words match anywhere.
 
 Runs recorded with the stand-in model carry a `agent_tracer.stand_in` resource attribute, and the viewer marks them on the index and on the run. `/healthz` returns `{"status": "ok", "runs_dir": ..., "runs": ..., "files": ..., "model": "none: ..."}`. `/api/runs` (`?status=`, `?q=`), `/api/costs` (`?by=customer|user|day`, `?status=`, `?q=`) and `/api/run/{trace id}` return the same data as JSON.
 
@@ -211,8 +221,11 @@ Asked before every model call and every tool call.
 | `steps` | before each model call | Model calls made. |
 | `seconds` | before each model call | Wall time. The call already running when the time runs out is allowed to finish. |
 | `repeated_calls` (default 4) | before each tool call | The same tool, arguments and result this many times in a row. The result is part of the fingerprint, so polling that sees progress is not a loop, and a call that fails the same way every time is. The first time, the call is refused with `ToolBlocked` (an ordinary exception, so the agent hands it to the model like any tool error); if the model calls it again, the run stops. |
+| shared: `customer`, `user`, `day` (or `month`) | before each model call, after the run's own limits | `Budget(shared=at.SharedBudget(path, per_customer=..., per_user=..., overall=..., period="day"))`. Limits are dollars, or a dict per customer or user with `"*"` for the rest. The call's worst case (the same reservation as `usd`) is held against every limit that applies to the run, in a SQLite file every process opens, inside one transaction under the write lock, so two processes cannot both pass a check only one of them fits; when the call returns the hold is settled to its actual cost, and a failed call releases it. A hold left by a process that died is dropped the next time any process checks. Spend is recorded per customer, per user and for everything even where no limit is set. |
 
 At a limit, `on_limit` decides: `stop` raises `RunStopped`; `downgrade` moves the rest of the run to `downgrade_to`, once, if that model fits (time and step limits always stop: a cheaper model does not make a run shorter); `pause` calls `ask(limit, value)`, and a yes lifts that limit for the rest of the run. `RunStopped` is a `BaseException`, like `asyncio.CancelledError`, so an agent's own `except Exception` around its tools cannot swallow it. Every guard action is a span.
+
+Shared budgets answer loops that one run budget cannot see: two agents handing work back and forth, a job a scheduler keeps restarting, a customer whose every run is cheap but who sends thousands. A worst-case Opus 5.5 call with 4,000 output tokens holds about $0.08, so a shared limit needs that much headroom too. On POSIX the processes queue on a lock file beside the database, so one in a tight loop cannot starve the others (SQLite's own busy handler polls). The file must be on a local disk: SQLite's locking is not reliable on a network file system. `agent-tracer budgets` prints what each customer, user and day has spent, held and has left; the viewer's costs page shows the same for today. These limits guard code that runs inside `at.run`; a leaked key or a caller that does not use this library is stopped only by the provider's own spend limits, so keep those set too.
 
 The input size is estimated from what is sent, at three characters per token. That over-estimates English and code (about four is typical), but not every script: Chinese or Japanese text can approach one token per character. Pass `count_tokens=` (for example a provider's token-counting endpoint) where that matters.
 
@@ -256,6 +269,7 @@ agent-tracer show RUNFILE [--run ID] [--all]  # verdict and ledger; --all expand
 agent-tracer timeline RUNFILE -o run.html     # the timeline page, one self-contained file
 agent-tracer ui [--runs DIR]                  # the viewer: every run in a folder, live (serve is the same)
 agent-tracer costs [RUNS] --by customer       # cost per customer, user or day; --format csv for a spreadsheet
+agent-tracer budgets [FILE]                   # the shared budgets: spent, held and left per customer, user and day
 agent-tracer would-stop RUNFILE --usd 1.00    # which call a lower dollar limit would have refused
 agent-tracer case RUNFILE --case NAME         # the command that makes the run a trajectory-gate case
 ```
@@ -300,7 +314,7 @@ src/agent_tracer/
   spool.py       the write-ahead disk spool                      reconcile.py ledger against provider figures
   runfiles.py    a folder of run files and spools, read as it grows
   runview.py     the runs index and one run, read back           cli.py       the agent-tracer command
-  spend.py       cost added up by customer, user or day
+  spend.py       cost added up by customer, user or day           shared.py    budgets every process shares, in SQLite
   ui.py          the viewer: index, run pages, JSON, /healthz    timeline.py  the timeline page
   web/           tokens, the index, costs and timeline styles and scripts, B612 fonts (OFL)
   demo.py        the offline demo, and one real run on request   sample/      the sample agent and scripted runaways
@@ -320,7 +334,7 @@ Dockerfile, compose.yaml   the viewer's image; compose adds the demo
 7. **Pause is a callback** (`ask`) that the run waits on, not a suspended run that is resumed later. A suspended run needs a place to keep its state between processes, which this library does not have.
 8. **The price table holds only rows with a checked source**: Anthropic's four current models. OpenAI and Gemini calls record tokens and an unknown cost until their rows are added; OpenRouter uses its reported cost. A model without a price never gets a guessed one.
 9. **Writing a run out for trajectory-gate moved from "after the first version" into this one.** The run file is the OTLP JSON both projects read.
-10. **Not built**: budgets per customer or per day (the design lists them for later); OpenTelemetry metrics alongside the spans; passing the remaining budget to the model through Anthropic's task budgets.
+10. **Budgets per customer or per day are built; the rest of this item is not.** The design listed per-customer and per-day budgets for after the first version. They are now `SharedBudget`: limits per customer, per user and for everything, per day or month, in a SQLite file every process on the machine shares, checked by the guard with the same worst-case reservation as the run's limit and settled after each call. It is machine-wide, not cluster-wide: processes on different machines need a shared store this library does not have. Still not built: OpenTelemetry metrics alongside the spans; passing the remaining budget to the model through Anthropic's task budgets.
 11. **Not yet checked against Langfuse itself.** Sending to Langfuse Cloud means an account and keys, which need Geetam's go-ahead. The endpoint, auth, ingestion header and cost mapping are tested against a stand-in receiver, and export to a real backend was checked with a local Jaeger (4 of 4 spans read back through its API on 2026-11-20).
 12. **The live view has now been watched.** On 2026-11-27 the viewer showed the demo's live run as running, with its duration, figures and timeline growing every second and the dashed limit drawn from the first model call, and then stopped at its dollar limit ([`docs/runs.png`](docs/runs.png) was taken mid-run). It was first checked only through its API.
 13. **"Replay and timeline" became a viewer for a folder of runs.** The design asked for "a small page that shows one run". A stranger's first question is which run to open, so `agent-tracer ui` lists every run in a folder (statuses, figures, why each ended, filter and search) and opens each on the timeline page. `serve` now starts the same viewer.

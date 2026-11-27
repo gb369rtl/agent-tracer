@@ -98,7 +98,7 @@ COSTS = """<!doctype html>
 <nav class="filters" aria-label="group and filter">
   <div class="by statuses" role="group" aria-label="add up by"></div>
   <div class="statuses status-filter" role="group" aria-label="status"></div>
-  <label class="search"><span>search</span> <input id="q" type="search" placeholder="customer:acme  day:2026-11-26  or any words" autocomplete="off" spellcheck="false"></label>
+  <label class="search"><span>search</span> <input id="q" type="search" placeholder="customer:acme day:2026-11-26 words" autocomplete="off" spellcheck="false"></label>
 </nav>
 <main class="sheet">
   <table class="runs costs">
@@ -111,6 +111,7 @@ COSTS = """<!doctype html>
     <tfoot></tfoot>
   </table>
   <section class="empty" hidden></section>
+  <section class="limits" aria-label="shared limits" hidden></section>
 </main>
 <footer class="foot">
   <span class="source num"></span>
@@ -138,8 +139,10 @@ NOT_FOUND = """<!doctype html>
 class Viewer:
     """The folder behind the pages, read again at most every `interval` seconds."""
 
-    def __init__(self, runs: str | Path, interval: float = 0.5, stale_after: float = STALE_AFTER):
+    def __init__(self, runs: str | Path, interval: float = 0.5, stale_after: float = STALE_AFTER, budgets: str | Path | None = None):
         self.folder = Folder(runs)
+        runs = Path(runs)
+        self.budgets = Path(budgets) if budgets else Path(os.environ.get("AGENT_TRACER_BUDGETS") or (runs if runs.is_dir() else runs.parent) / "budgets.sqlite")
         self.interval, self.stale_after = interval, stale_after
         self._last = 0.0
         self._lock = threading.Lock()
@@ -166,8 +169,16 @@ class Viewer:
             "counts": {s: sum(r.status == s for r in runs) for s in STATUSES}, "total": len(runs), "shown": len(shown),
             "stand_in": sum(r.stand_in for r in shown), "cost": round(sum(g.cost for g in groups), 8),
             "unknown_cost_runs": sum(g.unknown_cost_runs for g in groups), "days": sorted({r.day for r in shown}),
-            "groups": spend.as_dicts(groups),
+            "groups": spend.as_dicts(groups), "limits": self.limits(), "budgets": str(self.budgets),
         }
+
+    def limits(self) -> list[dict[str, Any]]:
+        """The shared budgets' current day (or month): every ledger with a limit, and the one for everything."""
+        from .shared import read_ledgers
+
+        ledgers = read_ledgers(self.budgets)
+        latest = {len(r.period): r.period for r in sorted(ledgers, key=lambda r: r.period)}  # the newest day, and the newest month
+        return [{**asdict(r), "left": r.left} for r in ledgers if r.period in latest.values() and (r.limit_usd is not None or r.scope == "all")]
 
     def index(self, status: str | None = None, q: str | None = None) -> dict[str, Any]:
         self.refresh()
@@ -183,12 +194,12 @@ class Viewer:
         }
 
 
-def create_app(runs: str | Path, *, interval: float = 0.5, stale_after: float = STALE_AFTER):
+def create_app(runs: str | Path, *, interval: float = 0.5, stale_after: float = STALE_AFTER, budgets: str | Path | None = None):
     from fastapi import FastAPI, HTTPException, Query
     from fastapi.responses import HTMLResponse, JSONResponse, Response
     from fastapi.staticfiles import StaticFiles
 
-    viewer = Viewer(runs, interval, stale_after)
+    viewer = Viewer(runs, interval, stale_after, budgets)
     api = FastAPI(title="agent-tracer viewer", version=__version__, docs_url=None, redoc_url=None)
     api.state.viewer = viewer
     api.mount("/static", StaticFiles(directory=WEB), name="static")

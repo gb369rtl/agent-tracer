@@ -97,6 +97,28 @@
       `<p>Or fill the folder with the offline demo, which needs no key: <code>agent-tracer demo --runs ${where}</code></p>`;
   }
 
+  // the shared budgets' limits for today (or this month): money against a limit, so the vermilion pen
+  function limits() {
+    const box = $(".limits"), rows = data.limits || [];
+    if (!rows.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const who = (r) => r.scope === "all" ? "everything" : `${r.scope} ${r.key}`;
+    const pen = (r) => {
+      if (r.limit_usd == null || r.limit_usd <= 0) return "";
+      const w = 80, f = Math.min((r.spent + r.held) / r.limit_usd, 1);
+      return `<svg class="pen" width="${w}" height="12" viewBox="0 0 ${w} 12" role="img" aria-label="${Math.round(f * 100)}% of the limit spent or held">` +
+        `<line class="track" x1="0" x2="${w - 2}" y1="8" y2="8"/><line class="spent" x1="0" x2="${(f * (w - 2)).toFixed(1)}" y1="8" y2="8"/>` +
+        `<line class="limit" x1="${w - 1}" x2="${w - 1}" y1="1" y2="12"/></svg>`;
+    };
+    box.innerHTML = `<h2>Shared limits <small>from <code>${esc(data.budgets)}</code>, across every run and process</small></h2>` +
+      `<table class="runs shared"><thead><tr><th class="l" scope="col">who</th><th class="l c-period" scope="col">period</th><th class="c-calls" scope="col">calls</th>` +
+      `<th class="c-spent" scope="col">spent</th><th class="c-held" scope="col">held</th><th scope="col">$ / limit</th><th scope="col">left</th></tr></thead><tbody>` +
+      rows.map((r) => `<tr><td class="l">${esc(who(r))}</td><td class="l num c-period">${esc(r.period)}</td><td class="n c-calls">${int(r.calls)}</td>` +
+        `<td class="n c-spent">${usd(r.spent)}</td><td class="n c-held">${r.held ? usd(r.held) : ""}</td>` +
+        `<td class="n c-money">${r.limit_usd != null ? `${usd(r.spent + r.held)} <span class="of">/ $${r.limit_usd.toFixed(2)}</span>${pen(r)}` : '<span class="of">no limit</span>'}</td>` +
+        `<td class="n">${r.left != null ? usd(Math.max(r.left, 0)) : ""}</td></tr>`).join("") + `</tbody></table>`;
+  }
+
   function source() {
     $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · read ${esc(clock(lastOk))}`;
   }
@@ -105,7 +127,7 @@
     document.querySelector(".costs th.c-key").textContent = KEYS[by];
     document.querySelector(".costs th.c-others").textContent = OTHERS[by];
     $(".costs tbody").innerHTML = data.groups.map(row).join("");
-    foot(); summary(); filters(); empty(); source();
+    foot(); summary(); filters(); empty(); limits(); source();
   }
 
   // ---- reading again, with the current filters ------------------------------------

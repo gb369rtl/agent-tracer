@@ -328,13 +328,22 @@ class _ModelCall:
         return self.span
 
     def fail(self, exc: BaseException) -> None:
+        if self.run.guard is not None:
+            self.run.guard.release(self.decision)
         _error(self.span, exc)
         self.span.end()
 
     def finish(self, result: Any) -> None:
         run, span = self.run, self.span
-        reply: Reply = from_response(result, self.provider)
-        usd, source = cost(reply, self.model, table=run.tracer.price_table, **self.opts["pricing"])
+        try:
+            reply: Reply = from_response(result, self.provider)
+            usd, source = cost(reply, self.model, table=run.tracer.price_table, **self.opts["pricing"])
+        except BaseException:
+            if run.guard is not None:
+                run.guard.settle(self.decision, None)  # the call happened but could not be read: count its worst case
+            raise
+        if run.guard is not None:
+            run.guard.settle(self.decision, usd)
         t = reply.tokens
         span.set_attributes({sc.INPUT_TOKENS: t.input, sc.OUTPUT_TOKENS: t.output, sc.CACHE_READ_TOKENS: t.cache_read,
                              sc.CACHE_WRITE_TOKENS: t.cache_write, sc.REASONING_TOKENS: t.reasoning,

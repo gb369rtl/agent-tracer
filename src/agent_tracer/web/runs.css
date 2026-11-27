@@ -86,6 +86,15 @@ svg.share .part { fill: var(--bar-model); }
 .costs tfoot th { text-align: left; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; position: static; border-bottom: 0; color: var(--ink); }
 .costs tbody tr { cursor: default; }
 
+/* the shared limits under the breakdown */
+.limits { margin: 18px 0 8px; }
+.limits h2 { font-size: 13px; margin: 0; padding: 6px 14px; font-weight: 700; }
+.limits h2 small { font-weight: 400; color: var(--ink-2); font-size: 12px; margin-left: 6px; }
+.limits h2 code { font: 12px var(--mono); overflow-wrap: anywhere; }
+table.shared { width: auto; min-width: min(100%, 720px); }
+table.shared th, table.shared td { padding-left: 14px; padding-right: 14px; }
+table.shared tbody tr { cursor: default; }
+
 /* empty and not-found states */
 .empty { padding: 20px 16px 28px; max-width: 86ch; }
 .empty h1 { font-size: 16px; margin: 0 0 8px; }
@@ -132,7 +141,7 @@ svg.share .part { fill: var(--bar-model); }
   .runs tbody tr.sel { box-shadow: inset 3px 0 0 var(--ink); }
   .pages { order: 3; width: 100%; }
   /* costs on a phone: the name and the money on one line, the figures under them */
-  .costs tbody tr { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "key money" "sum share" "others others"; }
+  .costs tbody tr { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "key money" "sum sum" "others share"; }
   .costs td.c-key { grid-area: key; overflow: hidden; text-overflow: ellipsis; }
   .costs td.c-runs, .costs td.c-stopped { display: none; }
   .costs td.c-share { grid-area: share; text-align: right; }
@@ -142,5 +151,13 @@ svg.share .part { fill: var(--bar-model); }
   .costs tfoot tr { display: flex; justify-content: space-between; padding: 9px 12px; border-top: 1.5px solid var(--ink); }
   .costs tfoot th, .costs tfoot td { border: 0; height: auto; padding: 0; }
   .costs tfoot td:not(.c-money) { display: none; }
+  .limits { overflow-x: auto; }
+  table.shared, table.shared tbody { display: table; }
+  table.shared thead { display: table-header-group; }
+  table.shared tbody tr { display: table-row; padding: 0; }
+  table.shared td { display: table-cell; padding: 4px 8px; white-space: nowrap; }
+  table.shared td.c-money svg.pen { display: none; }
+  table.shared .c-period, table.shared .c-calls, table.shared .c-spent, table.shared .c-held { display: none; }
+  table.shared th { position: static; padding: 4px 8px; }
 }
 .search input::-webkit-search-cancel-button { filter: grayscale(1); cursor: pointer; }

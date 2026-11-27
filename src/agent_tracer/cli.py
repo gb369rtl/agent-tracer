@@ -5,6 +5,7 @@
     agent-tracer timeline RUNFILE -o run.html     the timeline page, as one file
     agent-tracer ui [--runs DIR] [--port 8040]    the viewer: every run in the folder, each run's timeline, live
     agent-tracer costs [RUNS] --by customer|user|day [--format table|csv]   cost added up per customer, user or day
+    agent-tracer budgets [FILE]                   what each customer, user and day has spent against its shared limit
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
     agent-tracer demo [--runs DIR] [--live]       fill the runs folder with the sample agent's runs, offline
@@ -129,6 +130,21 @@ def runs_table(runs: list[RunSummary]) -> str:
     return "\n".join([line(list(RUN_COLUMNS)), *(line(row) for row in rows), *note])
 
 
+def budgets_table(ledgers: list) -> str:
+    """The shared budgets' ledgers as text: newest period first."""
+    if not ledgers:
+        return "nothing spent yet"
+    head = ("period", "scope", "who", "calls", "spent", "held", "limit", "left")
+    rows = [[r.period, r.scope, "everything" if r.scope == "all" else r.key, str(r.calls), f"{r.spent:.4f}", f"{r.held:.4f}" if r.held else "",
+             "" if r.limit_usd is None else f"{r.limit_usd:.2f}", "" if r.left is None else f"{r.left:.4f}"] for r in ledgers]
+    widths = [max(len(head[i]), *(len(r[i]) for r in rows)) for i in range(len(head))]
+
+    def line(cells) -> str:
+        return "  ".join(c.rjust(widths[i]) if i >= 3 else c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
+
+    return "\n".join([line(head), *(line(r) for r in rows), "", "held: reserved for calls still running; left: limit minus spent and held"])
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -159,6 +175,10 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--format", choices=("table", "csv"), default="table")
     c.add_argument("--status", choices=STATUSES, help="only runs with this status")
     c.add_argument("-q", "--query", default="", help="only runs that match, as in the viewer's search: words, or customer:X user:X tag:X day:YYYY-MM-DD")
+    bg = sub.add_parser("budgets", help="the shared budgets: spent, held and left per customer, user and day")
+    bg.add_argument("file", type=Path, nargs="?", default=None,
+                    help="a budgets file, or the folder that holds budgets.sqlite (default: $AGENT_TRACER_BUDGETS, else the runs folder's)")
+    bg.add_argument("--period", help="only this day (YYYY-MM-DD) or month (YYYY-MM)")
     for name, help_text in (("runs", "list the runs in a run file"), ("show", "print a run's verdict and ledger"),
                             ("timeline", "write the timeline page"),
                             ("would-stop", "where a lower dollar limit would have stopped the run"),
@@ -215,6 +235,16 @@ def main(argv: list[str] | None = None) -> int:
 
         path = getattr(args, "path", None) or runs_folder(args.runs)
         serve(path, args.host, args.port, getattr(args, "run", None))
+        return 0
+    if args.command == "budgets":
+        from .shared import default_path, read_ledgers
+
+        path = args.file or default_path()
+        path = path / "budgets.sqlite" if path.is_dir() else path
+        if not path.exists():
+            print(f"agent-tracer: no budgets file at {path}; it appears once a run with a SharedBudget makes a call", file=sys.stderr)
+            return 1
+        print(budgets_table(read_ledgers(path, args.period)))
         return 0
     if args.command == "costs":
         args.runfile = runs_folder(args.runfile)
