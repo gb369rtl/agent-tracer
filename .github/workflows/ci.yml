@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - name: Install (Python from .python-version, dependencies from uv.lock)
+        run: uv sync --frozen
+      - name: Test
+        run: uv run pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: agent-tracer:dev
+      - name: Start it and check /healthz
+        run: |
+          docker run -d --name viewer -p 127.0.0.1:8040:8040 agent-tracer:dev
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8040/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs viewer
+          exit 1
