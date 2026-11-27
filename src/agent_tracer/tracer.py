@@ -264,7 +264,10 @@ class _ModelCall:
         run, opts = self.run, self.opts
         op = sc.OP_GENERATE_CONTENT if self.provider == "gemini" else sc.OP_CHAT
         attrs = {sc.OPERATION: op, sc.PROVIDER: sc.PROVIDER_VALUES.get(self.provider, self.provider), sc.REQUEST_MODEL: self.model,
-                 sc.RUN_ID: run.id, sc.STEP: run.steps + 1}
+                 sc.RUN_ID: run.id, sc.RUN_AGENT: run.agent, sc.STEP: run.steps + 1}
+        for key, value in ((sc.BUDGET_USD, getattr(run.budget, "usd", None)), (sc.BUDGET_STEPS, getattr(run.budget, "steps", None))):
+            if value is not None:  # the run's own span only arrives at its end; a live view needs the limits sooner
+                attrs[key] = value
         if self.declares_max_tokens and isinstance(self.max_tokens, int):
             attrs[sc.REQUEST_MAX_TOKENS] = self.max_tokens
         if self.decision is not None and self.decision.reserved_usd is not None:
