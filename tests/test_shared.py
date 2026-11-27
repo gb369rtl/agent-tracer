@@ -201,7 +201,8 @@ def test_the_demo_shares_a_budget_and_the_costs_page_shows_its_limits(tmp_path):
     folder = Folder(tmp_path)
     folder.refresh()
     today = [r for r in summaries(folder) if not r.run_id.startswith("d")]  # the history is not under the shared budget
-    assert ledger(tmp_path / "budgets.sqlite", "all", "*").spent == pytest.approx(sum(r.cost for r in today))
+    # the ledger counts each run's cost, and tokens a provider did not itemise at the output price
+    assert ledger(tmp_path / "budgets.sqlite", "all", "*").spent == pytest.approx(sum(r.cost + r.unexplained_max for r in today))
     limits = TestClient(ui.create_app(tmp_path, interval=0)).get("/api/costs").json()["limits"]
     assert [(r["scope"], r["key"], r["limit_usd"]) for r in limits] == [("customer", "bluebell", 0.20), ("all", "*", None)]
     assert limits[0]["left"] == pytest.approx(0.20 - bluebell.spent)
