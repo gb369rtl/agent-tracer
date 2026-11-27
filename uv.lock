@@ -7,39 +7,48 @@ name = "agent-tracer"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "anthropic" },
-    { name = "fastapi" },
-    { name = "google-genai" },
     { name = "httpx" },
-    { name = "openai" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
-    { name = "pydantic" },
     { name = "pyyaml" },
+]
+
+[package.optional-dependencies]
+providers = [
+    { name = "anthropic" },
+    { name = "google-genai" },
+    { name = "openai" },
+]
+ui = [
+    { name = "fastapi" },
     { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "agent-tracer", extra = ["providers", "ui"] },
     { name = "pytest" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=2.11.0" },
-    { name = "fastapi", specifier = ">=0.165.0" },
-    { name = "google-genai", specifier = ">=3.6.1" },
+    { name = "anthropic", marker = "extra == 'providers'", specifier = ">=2.11.0" },
+    { name = "fastapi", marker = "extra == 'ui'", specifier = ">=0.165.0" },
+    { name = "google-genai", marker = "extra == 'providers'", specifier = ">=3.6.1" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "openai", specifier = ">=3.57.0" },
+    { name = "openai", marker = "extra == 'providers'", specifier = ">=3.57.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.45.2" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2" },
-    { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "uvicorn", specifier = ">=0.54.0" },
+    { name = "uvicorn", marker = "extra == 'ui'", specifier = ">=0.54.0" },
 ]
+provides-extras = ["ui", "providers"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+dev = [
+    { name = "agent-tracer", extras = ["ui", "providers"] },
+    { name = "pytest", specifier = ">=9.2.0" },
+]
 
 [[package]]
 name = "annotated-doc"

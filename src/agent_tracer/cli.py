@@ -197,11 +197,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"done; see them with: agent-tracer ui --runs {runs}   or   agent-tracer runs {runs}")
         return 0
     if args.command in ("ui", "serve"):
-        try:
-            from .ui import serve
-        except ImportError as exc:  # FastAPI and uvicorn are the [ui] extra
-            print(f"agent-tracer: the viewer needs FastAPI and uvicorn ({exc.name} is missing): pip install 'agent-tracer[ui]'", file=sys.stderr)
+        from importlib.util import find_spec
+
+        missing = [m for m in ("fastapi", "uvicorn") if find_spec(m) is None]  # the [ui] extra
+        if missing:
+            print(f"agent-tracer: the viewer needs {' and '.join(missing)}: pip install 'agent-tracer[ui]'", file=sys.stderr)
             return 1
+        from .ui import serve
+
         path = getattr(args, "path", None) or runs_folder(args.runs)
         serve(path, args.host, args.port, getattr(args, "run", None))
         return 0
