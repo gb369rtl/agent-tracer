@@ -1,0 +1,124 @@
+{
+  "measurement": "overhead",
+  "machine": {
+    "measured_at": "2026-11-27T16:12:28Z",
+    "cpu": "AMD EPYC 9J14 96-Core Processor",
+    "logical_cpus": 8,
+    "ram_gb": 31.3,
+    "os": "Linux 7.0.0-1013-oracle (#13~24.04.1-Ubuntu SMP PREEMPT Fri Sep 25 09:28:21 UTC 2026)",
+    "python": "3.15.2",
+    "packages": {
+      "agent-tracer": "0.1.0",
+      "opentelemetry-sdk": "1.45.2",
+      "protobuf": "7.36.2",
+      "httpx": "0.28.1"
+    }
+  },
+  "result": {
+    "calls_per_arm": 10000,
+    "repeats": 5,
+    "warmup": 1000,
+    "model_calls": [
+      {
+        "arm": "untraced",
+        "calls": 50000,
+        "median_us": 0.08,
+        "p99_us": 0.1,
+        "cpu_us_per_call": 0.17208485999999967,
+        "added_median_us": 0.0
+      },
+      {
+        "arm": "outside a run",
+        "calls": 50000,
+        "median_us": 0.171,
+        "p99_us": 0.2,
+        "cpu_us_per_call": 0.26330597999999983,
+        "added_median_us": 0.09100000000000001
+      },
+      {
+        "arm": "spans",
+        "calls": 50000,
+        "median_us": 27.822,
+        "p99_us": 37.256,
+        "cpu_us_per_call": 28.57421008,
+        "added_median_us": 27.742
+      },
+      {
+        "arm": "+ guard",
+        "calls": 50000,
+        "median_us": 35.814,
+        "p99_us": 46.511,
+        "cpu_us_per_call": 36.702856140000016,
+        "added_median_us": 35.734
+      },
+      {
+        "arm": "+ guard, 100k-token conversation",
+        "calls": 5000,
+        "median_us": 36.044,
+        "p99_us": 47.441,
+        "cpu_us_per_call": 37.143778199999744,
+        "added_median_us": 35.964
+      },
+      {
+        "arm": "+ run file",
+        "calls": 50000,
+        "median_us": 38.427,
+        "p99_us": 69.084,
+        "cpu_us_per_call": 68.21106798,
+        "added_median_us": 38.347
+      },
+      {
+        "arm": "+ disk spool",
+        "calls": 50000,
+        "median_us": 81.3325,
+        "p99_us": 103.745,
+        "cpu_us_per_call": 83.65659326000004,
+        "added_median_us": 81.2525
+      },
+      {
+        "arm": "+ spool, fsync",
+        "calls": 5000,
+        "median_us": 1256.9445,
+        "p99_us": 1908.406,
+        "cpu_us_per_call": 191.69640640000054,
+        "added_median_us": 1256.8645000000001
+      }
+    ],
+    "tool_calls": [
+      {
+        "arm": "untraced",
+        "calls": 50000,
+        "median_us": 0.12,
+        "p99_us": 0.141,
+        "cpu_us_per_call": 0.20461069999999637,
+        "added_median_us": 0.0
+      },
+      {
+        "arm": "spans",
+        "calls": 50000,
+        "median_us": 14.251,
+        "p99_us": 21.523,
+        "cpu_us_per_call": 14.661848880000008,
+        "added_median_us": 14.131
+      },
+      {
+        "arm": "+ guard",
+        "calls": 50000,
+        "median_us": 20.881,
+        "p99_us": 37.486,
+        "cpu_us_per_call": 21.78540925999993,
+        "added_median_us": 20.761
+      },
+      {
+        "arm": "+ disk spool",
+        "calls": 50000,
+        "median_us": 38.429,
+        "p99_us": 64.977,
+        "cpu_us_per_call": 40.16539861999995,
+        "added_median_us": 38.309000000000005
+      }
+    ],
+    "timer_resolution_ns": 1.0,
+    "python": "3.15.2"
+  }
+}
