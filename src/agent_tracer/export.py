@@ -9,7 +9,8 @@ Vendor-specific attributes are added here, on the way out, and never on the
 spans themselves: the spans stay plain OpenTelemetry, and each destination gets
 what it understands. Langfuse is the one that needs help: it has no standard
 cost attribute to read, so cost is copied into langfuse.observation.cost_details
-and model calls are marked as generations.
+and model calls are marked as generations. The run's user, tags and customer are
+copied to langfuse.user.id, langfuse.trace.tags and langfuse.trace.metadata.customer.
 """
 
 from __future__ import annotations
@@ -183,6 +184,16 @@ def _set(span: Any, key: str, value: str) -> None:
     span.attributes.append(KeyValue(key=key, value=AnyValue(string_value=value)))
 
 
+def _copy(span: Any, source: str, target: str) -> None:
+    """Copy an attribute (any type, string arrays too) under another name."""
+    for kv in list(span.attributes):
+        if kv.key == source:
+            copied = KeyValue(key=target)
+            copied.value.CopyFrom(kv.value)
+            span.attributes.append(copied)
+            return
+
+
 # ---- Langfuse ------------------------------------------------------------
 def langfuse_mapping(request: ExportTraceServiceRequest) -> None:
     """Add the attributes Langfuse reads, so it shows this library's cost instead of recomputing its own."""
@@ -193,6 +204,10 @@ def langfuse_mapping(request: ExportTraceServiceRequest) -> None:
                 run_id = _attr(span, sc.RUN_ID)
                 if run_id:
                     _set(span, "langfuse.session.id", str(run_id))
+                # who the run is for, on every span, as Langfuse recommends, so it can filter and add up by them
+                _copy(span, sc.USER_ID, "langfuse.user.id")
+                _copy(span, sc.TAGS, "langfuse.trace.tags")
+                _copy(span, sc.CUSTOMER_ID, "langfuse.trace.metadata.customer")
                 if op in (sc.OP_CHAT, sc.OP_GENERATE_CONTENT):
                     _set(span, "langfuse.observation.type", "generation")
                     usd = _attr(span, sc.COST_USD)

@@ -32,7 +32,7 @@ import inspect
 import json
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -78,6 +78,9 @@ class Run:
     agent: str
     tracer: Tracer
     budget: Any = None
+    user: str | None = None  # who the run is for: enduser.id on every span
+    customer: str | None = None  # agent_tracer.customer.id on every span
+    tags: tuple[str, ...] = ()  # agent_tracer.tags on every span
     started: float = field(default_factory=time.monotonic)
     cost_usd: float = 0.0
     cost_known: bool = True
@@ -99,6 +102,18 @@ class Run:
     @property
     def total_usd(self) -> float | None:
         return self.cost_usd if self.cost_known else None
+
+    @property
+    def labels(self) -> dict[str, Any]:
+        """Who the run is for, as span attributes: put on the run's span and on every span inside it."""
+        out: dict[str, Any] = {}
+        if self.user:
+            out[sc.USER_ID] = self.user
+        if self.customer:
+            out[sc.CUSTOMER_ID] = self.customer
+        if self.tags:
+            out[sc.TAGS] = list(self.tags)
+        return out
 
     def state(self, snapshot: dict[str, Any]) -> None:
         """Tell the tracer what the agent's state is now; the change since last time goes on the next span."""
@@ -156,13 +171,19 @@ class Tracer:
         self.runs: list[Run] = []
 
     @contextmanager
-    def run(self, agent: str, budget: Any = None, run_id: str | None = None) -> Iterator[Run]:
+    def run(self, agent: str, budget: Any = None, run_id: str | None = None, *, user: str | None = None, customer: str | None = None,
+            tags: Iterable[str] | None = None) -> Iterator[Run]:
+        """One run of `agent`. `user`, `customer` and `tags` say who it is for; they go on every span of the run,
+        so cost can be added up per customer, per user or per tag (the viewer's costs page, `agent-tracer costs`)."""
         from .guard import Guard, RunStopped
 
-        run = Run(run_id or uuid.uuid4().hex[:16], agent, self, budget)
+        if isinstance(tags, str):
+            raise TypeError("tags is a list of strings, not one string")
+        run = Run(run_id or uuid.uuid4().hex[:16], agent, self, budget, user=_label(user), customer=_label(customer),
+                  tags=tuple(dict.fromkeys(t for t in (_label(t) for t in tags or ()) if t)))
         if budget is not None:
             run.guard = Guard(budget, run)
-        attrs = {sc.OPERATION: sc.OP_INVOKE_AGENT, sc.AGENT_NAME: agent, sc.RUN_ID: run.id}
+        attrs = {sc.OPERATION: sc.OP_INVOKE_AGENT, sc.AGENT_NAME: agent, sc.RUN_ID: run.id, **run.labels}
         for key, value in ((sc.BUDGET_USD, getattr(budget, "usd", None)), (sc.BUDGET_STEPS, getattr(budget, "steps", None))):
             if value is not None:
                 attrs[key] = value
@@ -215,6 +236,14 @@ class Tracer:
 
 def current_run() -> Run | None:
     return _current.get()
+
+
+def _label(value: Any) -> str | None:
+    """A user, customer or tag as given, trimmed; None when empty."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:200] or None
 
 
 def _span_id(span: Span) -> str:
@@ -276,7 +305,7 @@ class _ModelCall:
         run, opts = self.run, self.opts
         op = sc.OP_GENERATE_CONTENT if self.provider == "gemini" else sc.OP_CHAT
         attrs = {sc.OPERATION: op, sc.PROVIDER: sc.PROVIDER_VALUES.get(self.provider, self.provider), sc.REQUEST_MODEL: self.model,
-                 sc.RUN_ID: run.id, sc.RUN_AGENT: run.agent, sc.STEP: run.steps + 1}
+                 sc.RUN_ID: run.id, sc.RUN_AGENT: run.agent, sc.STEP: run.steps + 1, **run.labels}
         for key, value in ((sc.BUDGET_USD, getattr(run.budget, "usd", None)), (sc.BUDGET_STEPS, getattr(run.budget, "steps", None))):
             if value is not None:  # the run's own span only arrives at its end; a live view needs the limits sooner
                 attrs[key] = value
@@ -470,7 +499,7 @@ class _ToolCall:
 
     def start(self) -> Span:
         run = self.run
-        attrs = {sc.OPERATION: sc.OP_EXECUTE_TOOL, sc.TOOL_NAME: self.tool, sc.TOOL_TYPE: "function", sc.RUN_ID: run.id}
+        attrs = {sc.OPERATION: sc.OP_EXECUTE_TOOL, sc.TOOL_NAME: self.tool, sc.TOOL_TYPE: "function", sc.RUN_ID: run.id, **run.labels}
         if self.call_id:
             attrs[sc.TOOL_CALL_ID] = str(self.call_id)
         self.span = run.tracer.otel.start_span(f"execute_tool {self.tool}", kind=SpanKind.INTERNAL, attributes=attrs)

@@ -31,6 +31,7 @@
     const back = window.SERVED ? `<a class="back" href="${esc(window.SERVED.index)}">&larr; all runs</a>` : "";
     $(".runline").innerHTML = back +
       `<span>run <b class="num">${esc(v.run_id || v.trace_id.slice(0, 16))}</b> · ${esc(v.agent)}</span>` +
+      (v.customer || v.user ? `<span title="${esc((v.tags || []).length ? "tags: " + v.tags.join(", ") : "")}">for ${esc([v.customer, v.user].filter(Boolean).join(" · "))}</span>` : "") +
       `<span class="status ${esc(status)} ${stopped ? "stopped" : ""}">${esc(status)}</span>` +
       `<span class="num ${over ? "over" : ""}">${usd(v.cost)}${v.budget_usd != null ? " / " + limitUsd(v.budget_usd) : ""}</span>` +
       `<span class="num">${v.steps} model calls${v.budget_steps != null ? " / " + v.budget_steps : ""}</span>` +

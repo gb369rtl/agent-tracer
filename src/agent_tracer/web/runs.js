@@ -30,10 +30,17 @@
     return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   const duration = (r) => r.status === "running" ? Math.max(r.duration_ms, nowMs() - r.start_ns / 1e6) : r.duration_ms;
+  // every word must match; customer:X user:X tag:X day:YYYY-MM-DD status:X match that field exactly (as the server's RunSummary.matches)
   const matches = (r, q) => {
-    const hay = [r.run_id, r.trace_id, r.agent, r.service, r.status, r.stop, ...r.models].join(" ").toLowerCase();
-    return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+    const hay = [r.run_id, r.trace_id, r.agent, r.service, r.status, r.stop, ...r.models, r.user, r.customer, ...(r.tags || []), r.day].join(" ").toLowerCase();
+    const fields = { customer: [r.customer], user: [r.user], tag: r.tags || [], day: [r.day], status: [r.status] };
+    return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => {
+      const at = w.indexOf(":"), name = w.slice(0, at);
+      if (at > 0 && name in fields) return fields[name].some((v) => String(v || "").toLowerCase() === w.slice(at + 1));
+      return hay.includes(w);
+    });
   };
+  const forWhom = (r) => [r.customer, r.user].filter(Boolean).join(" · ");
   const shown = () => data.runs.filter((r) => (!status || r.status === status) && (!query || matches(r, query)));
 
   // the pen: spent against the dollar limit, as the strip chart draws it
@@ -79,6 +86,7 @@
       `<td class="l c-status"><span class="status ${esc(r.status)}">${esc(r.status)}</span></td>` +
       `<td class="l c-run"><a href="run/${esc(r.trace_id)}">${esc(r.run_id || r.trace_id.slice(0, 16))}</a>${standin}</td>` +
       `<td class="l c-agent">${esc(r.agent || r.service || "-")}</td>` +
+      `<td class="l c-for" title="${esc((r.tags || []).length ? "tags: " + r.tags.join(", ") : "")}">${esc(forWhom(r))}</td>` +
       `<td class="l c-model" title="${esc(r.models.join(" → "))}">${esc(r.models.join(" → "))}</td>` +
       `<td class="l c-started num"><time datetime="${iso}" title="${iso}">${esc(started(r.start_ns))}</time></td>` +
       `<td class="n c-took">${took(duration(r))}</td>` +

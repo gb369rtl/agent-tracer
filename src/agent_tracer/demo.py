@@ -14,6 +14,11 @@ demo.jsonl holds four ordinary runs, then:
 - spend: each call pulls a long document into the context; at the dollar limit
   the guard moves the run to Haiku 5.5, and stops it when even that would cross
 demo-error.jsonl holds a run whose provider fails part-way through.
+demo-history.jsonl holds ordinary runs from the two days before, so the costs page
+has more than one day to add up: they are recorded now, like the others, and their
+times are then moved back by whole days.
+Every run is for one of three customers (acme, northwind, bluebell) and one of
+their users, so cost can be added up by customer, by user and by day.
 live/ is a disk spool (no destination, so it keeps every span) holding a run
 that reads one more document every turn until the guard stops it at its
 dollar limit; with --live it is written over about a minute.
@@ -32,7 +37,9 @@ import random
 import time
 from pathlib import Path
 
-from .export import JsonLinesExporter
+import json
+
+from .export import JsonLinesExporter, spans_to_json_line
 from . import semconv as sc
 from .guard import Budget, RunStopped
 from .llm import LLMError, Turn
@@ -44,6 +51,38 @@ from .tracer import Tracer, traced_tool
 
 OPUS = "anthropic:claude-opus-5-5"
 STAND_IN = {sc.STAND_IN: True}
+# who each run is for: three customers and their users (made up)
+FOR = {"ok-1": ("acme", "u-1042", "chat"), "ok-2": ("northwind", "u-2210", "email"), "ok-3": ("acme", "u-1077", "chat"),
+       "ok-4": ("bluebell", "u-3301", "chat"), "loop": ("northwind", "u-2210", "email"), "spend": ("acme", "u-1042", "chat"),
+       "overloaded": ("bluebell", "u-3301", "email"), "live": ("northwind", "u-2215", "chat")}
+
+
+def _for(run_id: str) -> dict:
+    customer, user, channel = FOR[run_id]
+    return {"customer": customer, "user": user, "tags": [channel]}
+
+
+class _Backdated(JsonLinesExporter):
+    """A run file whose span times are moved back by whole days: the demo's history, recorded now."""
+
+    def __init__(self, path: str | Path, days: int):
+        super().__init__(path)
+        self.shift = days * 86_400 * 1_000_000_000
+
+    def export(self, spans):
+        data = json.loads(spans_to_json_line(spans))
+        for rs in data["resourceSpans"]:
+            for ss in rs["scopeSpans"]:
+                for span in ss["spans"]:
+                    for key in ("startTimeUnixNano", "endTimeUnixNano"):
+                        span[key] = str(int(span[key]) - self.shift)
+                    for event in span.get("events", []):
+                        event["timeUnixNano"] = str(int(event["timeUnixNano"]) - self.shift)
+        with self._lock, self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(data, separators=(",", ":"), ensure_ascii=False) + "\n")
+        from opentelemetry.sdk.trace.export import SpanExportResult
+
+        return SpanExportResult.SUCCESS
 
 
 def _slow_tools(rng: random.Random) -> None:
@@ -73,14 +112,14 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
     for i, order in enumerate((4471, 4472, 4471, 4472)):
         llm = Priced([Turn(tool_calls=[("lookup_order", {"order_id": order})], output_tokens=60 + 10 * i),
                       Turn(f"Order {order} is {sample.ORDERS[order]['status']}.", output_tokens=40)], latency=latency, seed=seed + i)
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id=f"ok-{i + 1}"):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id=f"ok-{i + 1}", **_for(f"ok-{i + 1}")):
             sample.run_agent(f"Where is order {order}? Reply to jane.doe@example.com", llm, model=OPUS)
 
     loop = Priced(lambda r: Turn(tool_calls=[("search", {"query": "refund policy for damaged items"})], output_tokens=90) if len(r.messages) > 2
                   else Turn("Let me check the policy.", tool_calls=[("lookup_order", {"order_id": 4471})], output_tokens=70),
                   latency=latency, seed=seed + 10)
     try:
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30, repeated_calls=4), run_id="loop"):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30, repeated_calls=4), run_id="loop", **_for("loop")):
             sample.run_agent("Order 4471 arrived damaged. Can I get a refund?", loop, model=OPUS)
     except RunStopped:
         pass
@@ -93,7 +132,7 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
 
     try:
         budget = Budget(usd=0.60, steps=60, on_limit="downgrade", downgrade_to="anthropic:claude-haiku-5-5")
-        with tracer.run("support-agent", budget=budget, run_id="spend"):
+        with tracer.run("support-agent", budget=budget, run_id="spend", **_for("spend")):
             sample.run_agent("Summarise every warranty clause that applies to order 4472.", Priced(spender, latency=latency, seed=seed + 20), model=OPUS, max_turns=200)
     except RunStopped:
         pass
@@ -118,7 +157,7 @@ def error_run(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
 
     llm = Priced(flaky, latency=(0.2, 0.5) if realistic else None, seed=seed + 30)
     try:
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id="overloaded"):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id="overloaded", **_for("overloaded")):
             sample.run_agent("Compare orders 4471 and 4472 and tell me which ships first.", llm, model=OPUS)
     except LLMError:
         pass
@@ -144,7 +183,7 @@ def live_run(directory: str | Path, seed: int = 7, realistic: bool = True) -> Pa
 
     llm = Priced(reader, latency=(1.6, 3.2) if realistic else None, seed=seed + 40)
     try:
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=40), run_id="live"):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=40), run_id="live", **_for("live")):
             sample.run_agent("Go through the whole warranty for order 4472 and list every exclusion.", llm, model=OPUS, max_turns=200)
     except RunStopped:
         pass
@@ -152,13 +191,43 @@ def live_run(directory: str | Path, seed: int = 7, realistic: bool = True) -> Pa
     return directory
 
 
+# the history: (days ago, run id, customer, user, channel, orders looked up, articles searched)
+HISTORY = (
+    (2, "d2-1", "acme", "u-1042", "chat", (4471,), 0), (2, "d2-2", "northwind", "u-2210", "email", (4472, 4471), 2),
+    (2, "d2-3", "acme", "u-1077", "chat", (4472,), 1), (2, "d2-4", "bluebell", "u-3301", "chat", (4471,), 0),
+    (1, "d1-1", "northwind", "u-2215", "chat", (4471, 4472), 3), (1, "d1-2", "acme", "u-1042", "email", (4472,), 1),
+    (1, "d1-3", "northwind", "u-2210", "email", (4471,), 4), (1, "d1-4", "bluebell", "u-3301", "chat", (4472,), 0),
+    (1, "d1-5", "acme", "u-1077", "chat", (4471, 4472), 2),
+)
+
+
+def history(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
+    """Ordinary runs from one and two days ago, for three customers and their users: recorded now, dated back."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    latency = (0.05, 0.15) if realistic else None
+    for days in sorted({h[0] for h in HISTORY}, reverse=True):
+        tracer = Tracer("support-desk", _Backdated(out, days), capture=True, masker=redact, batch=False, resource=STAND_IN)
+        for i, (_, run_id, customer, user, channel, orders, searches) in enumerate(h for h in HISTORY if h[0] == days):
+            turns = [Turn(tool_calls=[("lookup_order", {"order_id": o})], output_tokens=60 + 15 * k) for k, o in enumerate(orders)]
+            turns += [Turn(tool_calls=[("search", {"query": f"returns policy, section {k + 1}: " + "policy text " * 120})], output_tokens=180)
+                      for k in range(searches)]
+            turns.append(Turn("Here is what I found about your order.", output_tokens=90 + 40 * searches))
+            llm = Priced(turns, latency=latency, seed=seed + 50 + 10 * days + i)
+            with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id=run_id, customer=customer, user=user, tags=[channel]):
+                sample.run_agent(f"Where is order {orders[0]}, and can I return it?", llm, model=OPUS)
+        tracer.shutdown()
+    return out
+
+
 def fill(runs: str | Path, seed: int = 7, realistic: bool = True, live: bool = False, on_written=None) -> list[Path]:
-    """Fill a runs folder with the demo: demo.jsonl, demo-error.jsonl and live/. With live=False the live run
-    is written at full speed; with live=True it takes about a minute, so a viewer can watch it."""
+    """Fill a runs folder with the demo: demo-history.jsonl, demo.jsonl, demo-error.jsonl and live/. With live=False
+    the live run is written at full speed; with live=True it takes about a minute, so a viewer can watch it."""
     runs = Path(runs)
     written = []
-    for make in (lambda: demo(runs / "demo.jsonl", seed, realistic), lambda: error_run(runs / "demo-error.jsonl", seed, realistic),
-                 lambda: live_run(runs / "live", seed, realistic and live)):
+    for make in (lambda: history(runs / "demo-history.jsonl", seed, realistic), lambda: demo(runs / "demo.jsonl", seed, realistic),
+                 lambda: error_run(runs / "demo-error.jsonl", seed, realistic), lambda: live_run(runs / "live", seed, realistic and live)):
         written.append(make())
         if on_written is not None:
             on_written(written[-1])

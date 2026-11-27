@@ -4,6 +4,7 @@
     agent-tracer show RUNFILE [--run ID] [--all]  the verdict and the ledger
     agent-tracer timeline RUNFILE -o run.html     the timeline page, as one file
     agent-tracer ui [--runs DIR] [--port 8040]    the viewer: every run in the folder, each run's timeline, live
+    agent-tracer costs [RUNS] --by customer|user|day [--format table|csv]   cost added up per customer, user or day
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
     agent-tracer demo [--runs DIR] [--live]       fill the runs folder with the sample agent's runs, offline
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from datetime import datetime
 
-from .runview import Folder, RunNotFound, RunSummary, RunView, Step, stop_point, summaries, view_of
+from .runview import STATUSES, Folder, RunNotFound, RunSummary, RunView, Step, stop_point, summaries, view_of
 
 COLUMNS = ("step", "kind", "model/tool", "in", "out", "ms", "$", "Σ$", "note")
 
@@ -103,7 +104,7 @@ def runs_folder(given: Path | None = None) -> Path:
     return given if given is not None else Path(os.environ.get(RUNS_ENV) or DEFAULT_RUNS)
 
 
-RUN_COLUMNS = ("run", "status", "agent", "started", "took", "calls", "in", "out", "$", "limit", "end")
+RUN_COLUMNS = ("run", "status", "agent", "for", "started", "took", "calls", "in", "out", "$", "limit", "end")
 
 
 def runs_table(runs: list[RunSummary]) -> str:
@@ -114,11 +115,12 @@ def runs_table(runs: list[RunSummary]) -> str:
     for r in runs:
         started = datetime.fromtimestamp(r.start_ns / 1e9).strftime("%Y-%m-%d %H:%M:%S")
         end = r.stop + (f" (moved to {r.downgraded_to})" if r.downgraded_to else "")
-        rows.append([(r.run_id or r.trace_id[:16]) + ("*" if r.stand_in else ""), r.status, r.agent or "-", started,
+        rows.append([(r.run_id or r.trace_id[:16]) + ("*" if r.stand_in else ""), r.status, r.agent or "-",
+                     " · ".join(x for x in (r.customer, r.user) if x) or "-", started,
                      f"{r.duration_ms / 1000:,.1f} s", str(r.model_calls), f"{r.input_tokens:,}", f"{r.output_tokens:,}", _usd(r.cost),
                      "" if r.budget_usd is None else f"{r.budget_usd:.2f}", end])
     widths = [max(len(RUN_COLUMNS[i]), *(len(row[i]) for row in rows)) for i in range(len(RUN_COLUMNS))]
-    right = {4, 5, 6, 7, 8, 9}
+    right = {5, 6, 7, 8, 9, 10}
 
     def line(cells: list[str]) -> str:
         return "  ".join(c.rjust(widths[i]) if i in right else c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
@@ -151,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
         u.add_argument("--runs", type=Path, default=None, help=f"the runs folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
         u.add_argument("--host", default="127.0.0.1", help="the address to listen on (default 127.0.0.1; there is no login)")
         u.add_argument("--port", type=int, default=8040)
+    c = sub.add_parser("costs", help="cost added up by customer, user or day (UTC), with run counts and tokens")
+    c.add_argument("runfile", type=Path, nargs="?", default=None, help=f"a run file or folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
+    c.add_argument("--by", choices=("customer", "user", "day"), default="customer")
+    c.add_argument("--format", choices=("table", "csv"), default="table")
+    c.add_argument("--status", choices=STATUSES, help="only runs with this status")
+    c.add_argument("-q", "--query", default="", help="only runs that match, as in the viewer's search: words, or customer:X user:X tag:X day:YYYY-MM-DD")
     for name, help_text in (("runs", "list the runs in a run file"), ("show", "print a run's verdict and ledger"),
                             ("timeline", "write the timeline page"),
                             ("would-stop", "where a lower dollar limit would have stopped the run"),
@@ -208,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
         path = getattr(args, "path", None) or runs_folder(args.runs)
         serve(path, args.host, args.port, getattr(args, "run", None))
         return 0
+    if args.command == "costs":
+        args.runfile = runs_folder(args.runfile)
     folder = Folder(args.runfile)
     if not args.runfile.exists():
         print(f"agent-tracer: {args.runfile} does not exist", file=sys.stderr)
@@ -218,6 +228,13 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
     if args.command == "runs":
         print(runs_table(summaries(folder)))
+        return 0
+    if args.command == "costs":
+        from . import spend
+
+        chosen = [r for r in summaries(folder) if (not args.status or r.status == args.status) and (not args.query or r.matches(args.query))]
+        groups = spend.breakdown(chosen, args.by)
+        print(spend.to_csv(groups, args.by) if args.format == "csv" else spend.table(groups, args.by), end="" if args.format == "csv" else "\n")
         return 0
     try:
         view = view_of(folder, args.run, where=str(args.runfile))
