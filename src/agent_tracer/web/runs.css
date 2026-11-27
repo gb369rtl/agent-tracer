@@ -78,6 +78,7 @@ svg.pen .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 2 2; 
 .costs td.c-key a:hover { border-bottom-color: var(--ink); }
 .costs td.c-key a.none { font-family: var(--sans); font-weight: 400; font-style: italic; color: var(--ink-2); }
 .costs td.c-share { white-space: nowrap; }
+.costs td.c-money .note { display: block; font-size: 11px; line-height: 1.2; color: var(--warn); margin-bottom: 3px; }
 table.costs { width: auto; min-width: min(100%, 980px); }
 .costs th, .costs td { padding-left: 14px; padding-right: 14px; }
 .costs td.c-others { color: var(--ink-2); white-space: normal; min-width: 24ch; }
