@@ -95,7 +95,7 @@ svg.pen .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 2 2; 
   .runs td.c-calls, .runs td.c-in, .runs td.c-out { display: none; }
   .runs td.c-sum { display: block; grid-area: sum; color: var(--ink); }
   .runs td.c-took::before { content: "took "; color: var(--ink-2); font: 10px var(--sans); letter-spacing: .06em; text-transform: uppercase; }
-  .runs td.c-status { grid-area: status; } .runs td.c-run { grid-area: run; overflow: hidden; text-overflow: ellipsis; }
+  .runs td.c-status { grid-area: status; } .runs td.c-run { grid-area: run; overflow: hidden; text-overflow: ellipsis; padding-bottom: 2px; }
   .runs td.c-money { grid-area: money; text-align: right; }
   .runs td.c-money svg.pen { display: none; }
   .runs td.c-agent { grid-area: agent; overflow: hidden; text-overflow: ellipsis; }
