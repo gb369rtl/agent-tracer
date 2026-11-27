@@ -21,6 +21,12 @@ At a limit it does what the budget says:
   of the run, anything else stops
 A dollar limit that cannot be checked, because the model has no price, stops the
 run instead of being silently ignored. Every guard action is a span.
+
+A shared budget (agent_tracer.shared.SharedBudget) adds limits that span runs and
+processes: per customer, per user, and for everything, per day or month. Its
+limits are named "customer", "user" and "day" (or "month") and are checked the same
+way, after the run's own: the call's worst case is reserved in a file every process
+shares, and settled to the call's actual cost once it returns.
 """
 
 from __future__ import annotations
@@ -28,13 +34,14 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from opentelemetry.trace import SpanKind
 
 from . import semconv as sc
 from .costs import estimate
+from .shared import Refusal, Ticket
 
 CHARS_PER_TOKEN = 3.0  # deliberately low, so the input estimate errs towards more tokens
 
@@ -62,6 +69,7 @@ class Budget:
     on_limit: str = "stop"  # stop | downgrade | pause
     downgrade_to: str | None = None  # provider:model, for on_limit="downgrade"
     ask: Callable[[str, Any], bool] | None = None  # for on_limit="pause": return True to continue
+    shared: Any = None  # a SharedBudget: limits per customer, per user and per day that every process shares
 
     def __post_init__(self) -> None:
         if self.on_limit not in ("stop", "downgrade", "pause"):
@@ -75,6 +83,7 @@ class Decision:
     model: str | None = None  # set when the run moves to a cheaper model
     reserved_usd: float | None = None  # the worst case the call was allowed to cost
     input_estimate: int | None = None  # input tokens the reservation assumed
+    ticket: Ticket | None = None  # the shared budget's reservation, settled when the call returns
 
 
 def estimate_tokens(content: Any) -> int:
@@ -121,8 +130,9 @@ class Guard:
         self.blocked: set[str] = set()  # tool calls already refused once
 
     # ---- recording ---------------------------------------------------
-    def _span(self, limit: str, value: Any, action: str) -> None:
-        attrs = {sc.GUARD_LIMIT: limit, sc.GUARD_VALUE: str(value), sc.GUARD_ACTION: action, sc.RUN_ID: self.run.id, **self.run.labels}
+    def _span(self, limit: str, value: Any, action: str, extra: dict[str, Any] | None = None) -> None:
+        attrs = {sc.GUARD_LIMIT: limit, sc.GUARD_VALUE: str(value), sc.GUARD_ACTION: action, sc.RUN_ID: self.run.id, **self.run.labels,
+                 **(extra or {})}
         with self.run.tracer.otel.start_as_current_span(f"guard {limit}", kind=SpanKind.INTERNAL, attributes=attrs):
             pass
         from .tracer import LedgerRow
@@ -130,24 +140,25 @@ class Guard:
         self.run.ledger.append(LedgerRow(self.run.steps, "guard", limit, self.run.elapsed, 0.0, detail=f"{action} at {value}",
                                          total_usd=self.run.cost_usd if self.run.cost_known else None))
 
-    def _stop(self, limit: str, value: Any, message: str) -> None:
-        self._span(limit, value, "stop")
+    def _stop(self, limit: str, value: Any, message: str, extra: dict[str, Any] | None = None) -> None:
+        self._span(limit, value, "stop", extra)
         self.run.end_reason = f"stopped: {limit}"
         raise RunStopped(limit, value, message)
 
-    def _limit(self, limit: str, value: Any, message: str, cheaper_fits: Callable[[str], bool] | None = None) -> Decision:
+    def _limit(self, limit: str, value: Any, message: str, cheaper_fits: Callable[[str], bool] | None = None,
+               extra: dict[str, Any] | None = None) -> Decision:
         b = self.budget
         if b.on_limit == "downgrade" and cheaper_fits is not None and not self.downgraded:
             if cheaper_fits(b.downgrade_to):
                 self.downgraded = True
-                self._span(limit, value, f"downgrade to {b.downgrade_to}")
+                self._span(limit, value, f"downgrade to {b.downgrade_to}", extra)
                 return Decision(model=b.downgrade_to)
-            self._stop(limit, value, f"{message}, even on {b.downgrade_to}")
+            self._stop(limit, value, f"{message}, even on {b.downgrade_to}", extra)
         if b.on_limit == "pause" and b.ask is not None and b.ask(limit, value):
             self.lifted.add(limit)
-            self._span(limit, value, "continued after a person approved")
+            self._span(limit, value, "continued after a person approved", extra)
             return Decision()
-        self._stop(limit, value, message)
+        self._stop(limit, value, message, extra)
         return Decision()  # not reached
 
     # ---- the checks --------------------------------------------------
@@ -160,16 +171,17 @@ class Guard:
         if b.steps is not None and "steps" not in self.lifted and run.steps >= b.steps:
             self._limit("steps", run.steps, f"the step limit of {b.steps} was reached")
         needed_in = input_tokens if input_tokens is not None else estimate_tokens(content)
+        pricing = pricing or {}
         if b.tokens is not None and "tokens" not in self.lifted:
             used = run.input_tokens + run.output_tokens
             if used + needed_in + max_tokens > b.tokens:
-                return self._limit("tokens", used, f"the next call could cross the token limit of {b.tokens}",
-                                   cheaper_fits=lambda spec: False)
+                self._limit("tokens", used, f"the next call could cross the token limit of {b.tokens}", cheaper_fits=lambda spec: False)
+        decision = Decision(input_estimate=needed_in)
         if b.usd is not None and "usd" not in self.lifted:
-            pricing = pricing or {}
             reserved = estimate(needed_in, max_tokens, provider, model, **pricing)
             if not run.cost_known or reserved is None:
                 self._stop("usd", "unknown", "this model has no price, so the dollar limit cannot be enforced")
+            decision = Decision(None, reserved, needed_in)
             if run.cost_usd + reserved > b.usd:
 
                 def fits(spec: str) -> bool:
@@ -177,12 +189,60 @@ class Guard:
                     cheaper = estimate(needed_in, max_tokens, p, m, **pricing)
                     return cheaper is not None and run.cost_usd + cheaper <= b.usd
 
-                decision = self._limit("usd", round(run.cost_usd + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
-                if decision.model:
-                    p, _, m = decision.model.partition(":")
-                    return Decision(decision.model, estimate(needed_in, max_tokens, p, m, **pricing), needed_in)
-            return Decision(None, reserved, needed_in)
-        return Decision(input_estimate=needed_in)
+                moved = self._limit("usd", round(run.cost_usd + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
+                if moved.model:
+                    p, _, m = moved.model.partition(":")
+                    decision = Decision(moved.model, estimate(needed_in, max_tokens, p, m, **pricing), needed_in)
+        if b.shared is not None:
+            if decision.model:
+                provider, _, model = decision.model.partition(":")
+            decision = self._reserve_shared(provider, model, needed_in, max_tokens, pricing, decision)
+        return decision
+
+    # ---- limits shared with other runs and processes --------------------------
+    def _shared_name(self, scope: str) -> str:
+        return self.budget.shared.period if scope == "all" else scope  # the guard's names: customer, user, day (or month)
+
+    def _reserve_shared(self, provider: str, model: str, needed_in: int, max_tokens: int, pricing: dict[str, Any], decision: Decision) -> Decision:
+        """Hold the call's worst case against the shared limits, or act on the first one it would cross."""
+        shared, run = self.budget.shared, self.run
+        reserved = decision.reserved_usd if decision.reserved_usd is not None else estimate(needed_in, max_tokens, provider, model, **pricing)
+        if reserved is None or not run.cost_known:
+            self._stop(self._shared_name("all"), "unknown", "this model has no price, so the shared dollar limits cannot be enforced")
+        skip = frozenset(scope for scope in ("customer", "user", "all") if self._shared_name(scope) in self.lifted)
+        got = shared.reserve(run, reserved, skip)
+        if isinstance(got, Ticket):
+            return replace(decision, reserved_usd=reserved, input_estimate=needed_in, ticket=got)
+        refusal: Refusal = got
+        name = self._shared_name(refusal.scope)
+        extra = {sc.GUARD_KEY: refusal.key, sc.GUARD_LIMIT_USD: refusal.limit_usd, sc.GUARD_PERIOD: refusal.period}
+        held: dict[str, Any] = {}
+
+        def fits(spec: str) -> bool:  # the cheaper model must fit the run's own limit and every shared one
+            p, _, m = spec.partition(":")
+            cheaper = estimate(needed_in, max_tokens, p, m, **pricing)
+            if cheaper is None or (self.budget.usd is not None and "usd" not in self.lifted and run.cost_usd + cheaper > self.budget.usd):
+                return False
+            ticket = shared.reserve(run, cheaper, skip)
+            if isinstance(ticket, Ticket):
+                held.update(ticket=ticket, usd=cheaper)
+                return True
+            return False
+
+        moved = self._limit(name, round(refusal.total, 6), refusal.words(), cheaper_fits=fits, extra=extra)
+        if moved.model:
+            return Decision(moved.model, held["usd"], needed_in, held["ticket"])
+        return self._reserve_shared(provider, model, needed_in, max_tokens, pricing, decision)  # a person lifted that limit
+
+    def settle(self, decision: Decision | None, usd: float | None) -> None:
+        """The call returned: replace its shared reservation with what it cost (the reservation, if the cost is unknown)."""
+        if decision is not None and decision.ticket is not None:
+            self.budget.shared.settle(decision.ticket, decision.ticket.usd if usd is None else usd)
+
+    def release(self, decision: Decision | None) -> None:
+        """The call failed: give its shared reservation back."""
+        if decision is not None and decision.ticket is not None:
+            self.budget.shared.release(decision.ticket)
 
     @staticmethod
     def call_key(tool: str, arguments: dict[str, Any]) -> str:

@@ -18,6 +18,7 @@ from . import semconv as sc
 from .runfiles import Folder, SpanData
 
 MODEL_OPS = (sc.OP_CHAT, sc.OP_GENERATE_CONTENT)
+SHARED_LIMITS = ("customer", "user", "day", "month")  # the guard's names for a shared budget's limits
 STATUSES = ("completed", "stopped", "error", "running", "unfinished")
 STALE_AFTER = 300.0  # seconds with no new span before a run with no end is called unfinished rather than running
 
@@ -46,6 +47,9 @@ class Step:
     guard_limit: str = ""
     guard_action: str = ""
     guard_value: str = ""
+    guard_key: str = ""  # a shared limit's customer or user
+    guard_limit_usd: float | None = None  # a shared limit's dollars
+    guard_period: str = ""  # a shared limit's day or month
     call_id: str = ""
     fingerprint: str = ""
     diff: Any = None
@@ -233,6 +237,13 @@ def _stop_words(r: RunSummary, spans: list[SpanData], guards: list[SpanData]) ->
         if limit == "usd":
             return "dollar limit: the model has no price" if value == "unknown" else (
                 f"dollar limit ${r.budget_usd:.2f}" if r.budget_usd is not None else "dollar limit")
+        if limit in SHARED_LIMITS:
+            a = stop.attrs if stop else {}
+            if value == "unknown" or sc.GUARD_LIMIT_USD not in a:
+                return "shared limit: the model has no price" if value == "unknown" else "shared limit"
+            per = "a day" if len(str(a.get(sc.GUARD_PERIOD, ""))) == 10 else "a month"
+            usd = float(a[sc.GUARD_LIMIT_USD])
+            return f"{limit} {a.get(sc.GUARD_KEY)}: ${usd:.2f} {per}" if limit in ("customer", "user") else f"shared limit ${usd:.2f} {per}"
         if limit == "repeated_calls":
             return f"loop: {value.replace(' x', ' ×')}" if value else "loop"
         if limit == "steps":
@@ -359,7 +370,8 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
                              **base))
         elif a.get(sc.GUARD_LIMIT):
             rows.append(Step(step=step, kind="guard", name=a[sc.GUARD_LIMIT], guard_limit=a[sc.GUARD_LIMIT], guard_action=a.get(sc.GUARD_ACTION, ""),
-                             guard_value=a.get(sc.GUARD_VALUE, ""), total=total if known else None, **base))
+                             guard_value=a.get(sc.GUARD_VALUE, ""), guard_key=a.get(sc.GUARD_KEY, ""), guard_limit_usd=a.get(sc.GUARD_LIMIT_USD),
+                             guard_period=a.get(sc.GUARD_PERIOD, ""), total=total if known else None, **base))
 
     ra = root.attrs if root else {}
     view = RunView(
@@ -441,6 +453,13 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
         elif limit == "usd":
             text = (f"Stopped by the guard {after}: the next call could have brought the total to ${float(value):.4f}, "
                     f"over the ${v.budget_usd:.2f} limit. Spent {_money(v.cost)}.")
+        elif limit in SHARED_LIMITS and value == "unknown":
+            text = f"Stopped by the guard {after}: the model has no price, so the shared dollar limits cannot be enforced."
+        elif limit in SHARED_LIMITS and last_guard.guard_limit_usd is not None:
+            who = {"customer": f"customer {last_guard.guard_key}", "user": f"user {last_guard.guard_key}"}.get(limit, "everything on this budget")
+            text = (f"Stopped by the guard {after}: the next call could have brought {who} to ${float(value):.4f} for {last_guard.guard_period}, "
+                    f"over its shared limit of ${last_guard.guard_limit_usd:.2f} (spent and held across every run and process). "
+                    f"This run spent {_money(v.cost)}.")
         elif limit == "repeated_calls":
             text = f"Stopped by the guard {after}: {value.split(' x')[0]} kept getting the same result for the same arguments, was blocked once, and was called again."
         elif limit == "steps":
