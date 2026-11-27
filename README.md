@@ -1,48 +1,41 @@
 # Agent Tracer
 
-OpenTelemetry spans for every model call and tool call, with cost on each one, and a guard inside the running agent that stops a runaway run, or moves it to a cheaper model, before it crosses its budget.
+A Python library that traces an AI agent with OpenTelemetry, with tokens and cost on every model call and tool call, and a guard inside the running agent that stops a runaway run, or moves it to a cheaper model, before it crosses its budget. A viewer lists every run in a folder (completed, stopped by the guard, failed, or still running, live) and opens each one on a strip-chart timeline with its ledger. The spans use the OpenTelemetry names for generative AI, so Langfuse, Jaeger, Phoenix or any OTLP backend can show them too.
 
-- Two decorators and a run block. Every call becomes a span with its tokens, time, cost and (if you ask) its content and the change in the agent's state.
-- The spans use the OpenTelemetry names for generative AI, so Langfuse, Jaeger, Phoenix or any OTLP backend can show them.
-- A budget guard is asked before every call. It reserves the most the call could cost and refuses it if that could cross the limit, so a run's spend never passes its limit. It also catches loops, runaway steps, growing contexts and slow runs.
-- Spans are written to disk as they end and sent from there, so a backend outage or a crash loses none.
-- A command-line ledger and a timeline page read one run back step by step.
+![The runs index: eight runs of the demo agent, one still running, with status, duration, model calls, tokens, cost against the limit and why each ended](docs/runs.png)
 
-The design is in [DESIGN.md](DESIGN.md). Measured results are in [RESULTS.md](RESULTS.md). Departures from the design, with the reasons, are [at the end](#departures-from-the-design).
+![One run on the timeline: model calls as filled bars, tool calls outlined, the vermilion cost pen climbing to the dashed $0.60 limit, the guard moving the run to Haiku 5.5 and then stopping it](docs/timeline.png)
 
-## Try it in a minute, offline
+<img src="docs/runs-phone.png" alt="The runs index on a 390 px phone screen" width="260">
 
-Needs [uv](https://docs.astral.sh/uv/) (it installs Python 3.15 for you). No key and no network: the demo's model is scripted, but its calls take time and report usage as a real model would, and cost comes from the real price table.
+The screenshots are the offline demo: its model is a scripted stand-in priced as Claude Opus 5.5, and the viewer says so on every page.
 
-```sh
-uv sync
-uv run agent-tracer demo                                  # records six runs to runs/demo.jsonl
-uv run agent-tracer runs runs/demo.jsonl                  # list them
-uv run agent-tracer show runs/demo.jsonl --run loop       # the verdict and the ledger
-uv run agent-tracer timeline runs/demo.jsonl --run spend -o runs/spend.html   # open it in a browser
-```
-
-`show` prints something like:
-
-```
-run loop · support-agent · stopped · 0.0183 / $1.00 · 6 model calls / 30 · 2.3 s · claude-opus-5-5
-Stopped by the guard after model call 6: search kept getting the same result for the same arguments, was blocked once, and was called again.
-4.9x the median of this agent's other 5 runs in the file.
-
-step  kind   model/tool        in  out   ms       $      Σ$  note
-   1  model  claude-opus-5-5  126   70  307  0.0019  0.0019
-      tool   lookup_order                58          0.0019
-   2  model  claude-opus-5-5  208   90  393  0.0026  0.0045
-   2  loop   search ×3                  804  0.0062  0.0107  model calls 2–4, same arguments, same result
-   5  model  claude-opus-5-5  442   90  381  0.0036  0.0143
-      guard  repeated_calls               0                  block (repeated_calls: search x4)
-   6  model  claude-opus-5-5  548   90  362  0.0040  0.0183
-      guard  repeated_calls               0                  stop (repeated_calls: search x4)
-```
-
-The demo's runs: four ordinary ones; `loop`, which searches the same thing until the guard blocks it and then stops it; and `spend`, which pulls a long document into its context every turn until the guard moves it from Opus 5.5 to Haiku 5.5, and later stops it at its dollar limit.
+The design is in [DESIGN.md](DESIGN.md), the measured results in [RESULTS.md](RESULTS.md), and the departures from the design, with the reasons, [at the end](#departures-from-the-design).
 
 ## Use it in your agent
+
+```sh
+pip install "./agent-tracer[ui]"    # from a checkout (it is not on PyPI); [ui] adds the viewer
+```
+
+```python
+import agent_tracer as at
+
+@at.traced_model(provider="anthropic")                      # the function that calls the model
+def ask(messages, model="claude-opus-5-5", max_tokens=1024):
+    return client.messages.create(model=model, messages=messages, max_tokens=max_tokens)
+
+with at.run("support-agent", budget=at.Budget(usd=2.00)):   # one run, with a dollar limit
+    answer = agent.handle(question)                         # every ask() inside is a span with tokens and cost
+```
+
+Then `agent-tracer ui` and open http://127.0.0.1:8040. Each span is written to a run file in `./runs` (or `$AGENT_TRACER_RUNS`) as it ends, so the viewer shows the run while it is going, and a crash loses nothing that finished. If the run would cross $2.00, the guard refuses the call and raises `at.RunStopped`. Content (prompts, replies, tool arguments) is not recorded unless you set `AGENT_TRACER_CAPTURE=1`, and is then masked. `@at.traced_tool` does the same for tools. The [Configuration](#configuration) table lists the rest; `at.configure(...)` sets the same things in code.
+
+That block is run by the tests against the Anthropic SDK (with its HTTP call stubbed), so it stays true.
+
+### More control
+
+Build the tracer yourself to choose the destinations, the content policy and the masking:
 
 ```python
 from agent_tracer import export
@@ -83,7 +76,116 @@ except RunStopped as stop:
 
 **Outside a run block** the decorators do nothing.
 
+**The model** is the `model` argument, as `"provider:model"`, or a bare id with `provider=` given (a downgrade then passes the bare id too). A default on the parameter counts.
+
 **Other SDKs' spans.** The tracer keeps its own TracerProvider and never registers a global one. The Anthropic SDK emits its own spans when a global provider exists; with both, every call would be shown twice and its cost counted twice. Cost is only ever written on this library's spans.
+
+## Quick start
+
+### Docker
+
+```sh
+docker compose up --build
+```
+
+Then open http://127.0.0.1:8040. No key is needed. A `demo` service fills a volume with runs of the sample support agent recorded with the stand-in model (four ordinary runs, a loop the guard stops, a run the guard moves to Haiku 5.5 and then stops at its dollar limit, a run whose provider fails), and writes one more run live over about a minute, so the index shows it running and its timeline grows. The `ui` service is the viewer over that volume, published on 127.0.0.1 only. `docker compose down` stops both (`down -v` also deletes the runs).
+
+To view your own runs instead:
+
+```sh
+docker build -t agent-tracer:dev .
+docker run --rm -p 127.0.0.1:8040:8040 -v "$PWD/runs:/data/runs:ro" agent-tracer:dev
+```
+
+One real run, with a key from your shell: `docker compose run --rm demo agent-tracer demo --model anthropic:claude-haiku-5-5`.
+
+### uv
+
+Needs [uv](https://docs.astral.sh/uv/) (it installs Python 3.15 for you). No key and no network.
+
+```sh
+uv sync
+uv run agent-tracer demo                 # fills runs/ (add --live to write the last run slowly, and watch it)
+uv run agent-tracer ui                   # the viewer on http://127.0.0.1:8040
+```
+
+The same runs in the terminal:
+
+```sh
+uv run agent-tracer runs runs/                           # the index
+uv run agent-tracer show runs/demo.jsonl --run loop      # the verdict and the ledger
+uv run agent-tracer timeline runs/demo.jsonl --run spend -o spend.html   # one run as a self-contained page
+```
+
+`show` prints something like:
+
+```
+run loop · support-agent · stopped · 0.0183 / $1.00 · 6 model calls / 30 · 2.3 s · claude-opus-5-5 (stand-in model)
+Stopped by the guard after model call 6: search kept getting the same result for the same arguments, was blocked once, and was called again.
+4.9x the median of this agent's other 5 runs.
+
+step  kind   model/tool        in  out   ms       $      Σ$  note
+   1  model  claude-opus-5-5  126   70  307  0.0019  0.0019
+      tool   lookup_order                58          0.0019
+   2  model  claude-opus-5-5  208   90  393  0.0026  0.0045
+   2  loop   search ×3                  802  0.0062  0.0107  model calls 2–4, same arguments, same result
+   5  model  claude-opus-5-5  442   90  380  0.0036  0.0143
+      guard  repeated_calls               0                  block (repeated_calls: search x4)
+   6  model  claude-opus-5-5  548   90  362  0.0040  0.0183
+      guard  repeated_calls               0                  stop (repeated_calls: search x4)
+```
+
+## Configuration
+
+Everything is optional. Keys come only from the environment and are never written to a file or shown in the viewer. [`.env.example`](.env.example) lists them all.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `AGENT_TRACER_RUNS` | `./runs` | The runs folder: `at.run` writes run files there; `ui` and `demo` read and fill it. In the image, `/data/runs`. |
+| `AGENT_TRACER_EXPORT` | `none` | Also send `at.run`'s spans to `langfuse`, `jaeger`, `phoenix` or `otlp`, through a disk spool in `<runs>/.spool`. |
+| `AGENT_TRACER_CAPTURE` | off | `1` (or a capture mode: `span_only`, `event_only`, `span_and_event`) records content, masked by `redact`. |
+| `OTEL_SERVICE_NAME` | `agent` | The service name on every span from `at.run`; also names its run files. |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | empty, empty, `https://cloud.langfuse.com` | For `AGENT_TRACER_EXPORT=langfuse` or `export.langfuse()`. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | `http://localhost:4318` | For `AGENT_TRACER_EXPORT=otlp` or `export.otlp()`. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | empty | Used only by `agent-tracer demo --model provider:model`. Nothing else here calls a model. |
+| `AGENT_TRACER_PORT` | `8040` | The host port compose publishes the viewer on (on 127.0.0.1). |
+| `AGENT_TRACER_LOG_LEVEL` | `warning` | The viewer's server log level. |
+
+| Command | Flags |
+|---|---|
+| `agent-tracer ui` (`serve` is the same) | `--runs DIR` (default `$AGENT_TRACER_RUNS`, else `./runs`), `--host` (default `127.0.0.1`), `--port` (default `8040`). `serve PATH --run ID` also takes a single run file and prints the link to one run. |
+| `agent-tracer demo` | `--runs DIR`, `--live` (the last run takes about a minute), `--fast` (no simulated latency), `--out FILE` (only the six-run file), `--model provider:model` (one real run instead; $0.25 limit). |
+
+**Models.** The library calls no model of its own: it traces yours, and the viewer only reads files. Where models do appear:
+
+| Role | Default | Other providers |
+|---|---|---|
+| The demo's agent | the scripted stand-in, priced as Claude Opus 5.5 (`claude-opus-5-5`); every page marks it | none: it is offline by design |
+| The guard's cheaper model in the demo | Claude Haiku 5.5 (`claude-haiku-5-5`) | any `provider:model` as `Budget(downgrade_to=...)` |
+| `demo --model` (one real run) | none until you name one, e.g. `anthropic:claude-opus-5-5` or `anthropic:claude-haiku-5-5` | `openai:<model id>`, `gemini:<model id>`, `openrouter:<vendor>/<model id>` |
+| The price table | Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 and Opus 5 | OpenAI and Gemini calls get tokens and an unknown cost; OpenRouter calls carry their own exact cost |
+
+There is no checker or judge role in this project.
+
+**Running on a remote server.** The viewer binds to 127.0.0.1, and compose publishes it on 127.0.0.1 only. From your own machine, `ssh -L 8040:127.0.0.1:8040 user@host` and open http://127.0.0.1:8040. There is no login, so do not expose it publicly; `--host 0.0.0.0` prints a warning saying so.
+
+## The viewer
+
+`agent-tracer ui` reads every `.jsonl` file under the runs folder: run files from `at.run` or `JsonLinesExporter`, and disk spool segments (a `DiskSpool` with no destination keeps every span; one that sends to a backend deletes what it has sent, so put it in a hidden folder such as `runs/.spool`, which the viewer skips). Spans are de-duplicated by span id. The folder is read again when a page asks, at most twice a second, and only what was appended is parsed.
+
+**The index** ("Chart Recorder", like the timeline) is a ledger of runs, newest first: status, run id, agent, model, start, duration, model calls, tokens in and out, cost against the dollar limit with a small cost pen, and why it ended (`dollar limit $0.60 (moved to claude-haiku-5-5)`, `loop: search ×4`, `LLMError in claude-opus-5-5`). A line above it sums the folder up in one sentence. Filter by status, or search by run id, agent, model or reason (all words must match); the filter is kept in the URL. Keys: `/` search, `J`/`K` move, `Enter` open, `1`–`6` status.
+
+| Status | Meaning |
+|---|---|
+| completed | The run block ended normally. |
+| stopped | The guard stopped it at a limit. |
+| error | The run block ended with an exception (a provider failure, a bug). |
+| running | No end yet, and a span ended in the last five minutes. Its duration and figures update by themselves. |
+| unfinished | No end, and nothing written for five minutes: the process most likely died. Its verdict says how long it has been quiet. |
+
+**A run** opens on the timeline page described below, with a way back. While the run is being written the page reads it every second: the "now" pen advances, bars appear, and the dashed limit is there from the first model call (each model call carries the run's limits, because the run's own span only arrives at its end). A run whose file is removed or replaced while you look at it says so, as does a lost connection; the last picture stays.
+
+Runs recorded with the stand-in model carry a `agent_tracer.stand_in` resource attribute, and the viewer marks them on the index and on the run. `/healthz` returns `{"status": "ok", "runs_dir": ..., "runs": ..., "files": ..., "model": "none: ..."}`. `/api/runs` (`?status=`, `?q=`) and `/api/run/{trace id}` return the same data as JSON.
 
 ## The guard
 
@@ -108,9 +210,11 @@ Names follow [semantic-conventions-genai](https://github.com/open-telemetry/sema
 | Span | Name | Attributes |
 |---|---|---|
 | Run | `invoke_agent {agent}` | `gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.usage.input_tokens`/`output_tokens`; `agent_tracer.run.id`, `.run.cost.usd`, `.run.steps`, `.run.end_reason`, `.budget.usd`, `.budget.steps`, `.cost.known` |
-| Model call | `chat {model}` (`generate_content` for Gemini) | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.request.max_tokens`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens` (including cached reads and writes), `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens`; `agent_tracer.cost.usd`, `.cost.source` (`price_table`, `provider_reported` or `unknown`), `.guard.reserved.usd`, `.guard.reserved.input_tokens`, `.state.diff`, `.step`. Opt-in content: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions` |
+| Model call | `chat {model}` (`generate_content` for Gemini) | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.request.max_tokens`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens` (including cached reads and writes), `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens`; `agent_tracer.cost.usd`, `.cost.source` (`price_table`, `provider_reported` or `unknown`), `.guard.reserved.usd`, `.guard.reserved.input_tokens`, `.state.diff`, `.step`, and the run's `.run.agent`, `.budget.usd` and `.budget.steps` (for a view of a run still being written). Opt-in content: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions` |
 | Tool call | `execute_tool {tool}` | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.type`, `error.type` and the `gen_ai.execute_tool.exception` event on failure. Opt-in: `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` |
 | Guard action | `guard {limit}` | `agent_tracer.guard.limit`, `.guard.value`, `.guard.action` |
+
+The resource carries `service.name`, anything passed as `Tracer(resource=...)`, and, for the demo's runs, `agent_tracer.stand_in`.
 
 Content follows the conventions' message shape (`role` and typed `parts`) and the four capture modes they name: `no_content` (the default), `span_only`, `event_only` and `span_and_event`. A masker runs on every piece of content before it is attached, and on the local ledger too: `redact` (emails, secrets and tokens, bearer headers, Luhn-checked card numbers, phone numbers), `drop_keys(...)`, `sizes_only` (structure and lengths, no text), and `chain(...)`. The patterns are a safety net. `drop_keys` on fields known to be private is the dependable tool.
 
@@ -133,15 +237,15 @@ To see spans in a local Jaeger: `docker run --rm -p 16686:16686 -p 4318:4318 jae
 ## Reading a run back
 
 ```sh
-agent-tracer runs RUNFILE                     # every run in the file
+agent-tracer runs RUNFILE                     # every run in the file or folder, with its status
 agent-tracer show RUNFILE [--run ID] [--all]  # verdict and ledger; --all expands repeated calls
 agent-tracer timeline RUNFILE -o run.html     # the timeline page, one self-contained file
-agent-tracer serve RUNFILE [--port 8040]      # the same page, re-reading the file every second
+agent-tracer ui [--runs DIR]                  # the viewer: every run in a folder, live (serve is the same)
 agent-tracer would-stop RUNFILE --usd 1.00    # which call a lower dollar limit would have refused
 agent-tracer case RUNFILE --case NAME         # the command that makes the run a trajectory-gate case
 ```
 
-RUNFILE is a run file, or a directory of them. The view is built only from exported spans, so it shows what a backend received. A run whose process died part-way through is still readable.
+RUNFILE is a run file, or a folder of them (and of spools). The view is built only from exported spans, so it shows what a backend received. A run whose process died part-way through is still readable.
 
 **The timeline page** ("Chart Recorder") is a strip chart on millimetre paper, with time on a true scale. Model calls are filled bars and tool calls are outlined, so shape carries the kind. A vermilion pen traces cumulative cost against the dashed limit, each model call's reservation is a shaded band, and guard actions are marked where they happened. Beside the chart is the ledger (repeated calls collapse to one row, such as `search ×3`, which expands on click). Below is a drawer with the selected step's figures, content and state diff. Keys follow Perfetto: W/S zoom, A/D pan, `,`/`.` step, F fit, Q drawer. A field asks what limit would have stopped the run sooner. Colour carries one meaning only: money against the limit.
 
@@ -150,7 +254,10 @@ RUNFILE is a run file, or a directory of them. The view is built only from expor
 ## Measurements
 
 ```sh
-uv run agent-tracer measure all --out results/   # overhead, runaway runs and lost spans; writes JSON
+uv run agent-tracer measure runaways --out results/     # deterministic: the guard against 21 scripted runs
+uv run agent-tracer measure overhead --out results/     # timing: run it alone on a quiet machine
+uv run agent-tracer measure lost-spans --out results/   # timing (outages and a crash): also alone
+uv run agent-tracer measure all --out results/          # all three; each writes JSON with the machine it ran on
 ```
 
 The numbers, the machine and the method are in [RESULTS.md](RESULTS.md). The fourth measurement, cost accuracy, needs keys. [`reconcile.py`](src/agent_tracer/reconcile.py) compares the ledger with each provider's own figures: OpenRouter exactly per call; Anthropic tokens per minute (Usage API) and dollars per day (Cost API), which needs an Admin key and a dedicated API key; OpenAI tokens per minute and dollars per day, which needs an admin key; Gemini has no independent figure, and the result says so. It is tested against the response shapes in the providers' documentation, but has not run against the live APIs yet.
@@ -161,23 +268,29 @@ The numbers, the machine and the method are in [RESULTS.md](RESULTS.md). The fou
 uv run pytest
 ```
 
-72 tests, all offline, run in about 30 seconds. They cover the span tree and fields, usage from real Anthropic, OpenAI, OpenRouter and Gemini response objects, async calls and streams, the guard (zero overshoot, downgrade, pause, loops, growing contexts, unpriced models, healthy runs left alone), export to a stand-in OTLP backend and to Langfuse's endpoint shape, the spool through an outage, a long outage and a killed process, masking, the price model, the encoder's equality with the SDK's, the run view, the page and the CLI, and the measurement harness.
+100 tests, all offline, run in about 20 seconds. They cover the span tree and fields, usage from real Anthropic, OpenAI, OpenRouter and Gemini response objects, async calls and streams, the guard (zero overshoot, downgrade, pause, loops, growing contexts, unpriced models, healthy runs left alone), export to a stand-in OTLP backend and to Langfuse's endpoint shape, the spool through an outage, a long outage and a killed process, masking, the price model, the encoder's equality with the SDK's, the run view, the page and the CLI, the measurement harness; reading a folder while it grows (torn lines, replaced and removed files, spools), every run status, the demo, the viewer's pages and JSON through FastAPI's TestClient (including a run read while it is written, and run content that tries to close the script element), `at.run` with the Anthropic SDK, and the code block under [Use it in your agent](#use-it-in-your-agent).
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests with `uv sync --frozen`, and builds the image, starts it and waits for `/healthz`.
 
 ## Layout
 
 ```
 src/agent_tracer/
+  __init__.py    at.run, at.Budget, the decorators            defaults.py  the process's tracer, from the environment
   tracer.py      the run block and the two decorators
   guard.py       budgets, the reservation, loop detection, the three actions
   costs.py       usage from four providers; the price model     prices.yaml  the price table
   semconv.py     every attribute name                            messages.py  content in the conventions' shape
   masking.py     maskers                                         export.py    destinations, the run file, OTLP JSON
   spool.py       the write-ahead disk spool                      reconcile.py ledger against provider figures
-  runview.py     one run, read back                              cli.py       the agent-tracer command
-  timeline.py    the timeline page                               web/         its stylesheet and script
-  demo.py        the offline demo                                sample/      the sample agent and scripted runaways
+  runfiles.py    a folder of run files and spools, read as it grows
+  runview.py     the runs index and one run, read back           cli.py       the agent-tracer command
+  ui.py          the viewer: index, run pages, JSON, /healthz    timeline.py  the timeline page
+  web/           tokens, the index and timeline styles and scripts, B612 fonts (OFL)
+  demo.py        the offline demo, and one real run on request   sample/      the sample agent and scripted runaways
   measure/       overhead, runaways, lost spans, a stand-in OTLP receiver, the crash child
   llm/           agentllm, vendored: one client for Anthropic, OpenAI, Gemini and OpenRouter
+Dockerfile, compose.yaml   the viewer's image; compose adds the demo
 ```
 
 ## Departures from the design
@@ -193,4 +306,10 @@ src/agent_tracer/
 9. **Writing a run out for trajectory-gate moved from "after the first version" into this one.** The run file is the OTLP JSON both projects read.
 10. **Not built**: budgets per customer or per day (the design lists them for later); OpenTelemetry metrics alongside the spans; passing the remaining budget to the model through Anthropic's task budgets.
 11. **Not yet checked against Langfuse itself.** Sending to Langfuse Cloud means an account and keys, which need Geetam's go-ahead. The endpoint, auth, ingestion header and cost mapping are tested against a stand-in receiver, and export to a real backend was checked with a local Jaeger (4 of 4 spans read back through its API on 2026-11-20).
-12. **The live view was checked through its API, not watched.** `serve` was run against a file being written and reported the run as still open, but the moving "now" pen was not watched in a browser before the run ended.
+12. **The live view has now been watched.** On 2026-11-27 the viewer showed the demo's live run as running, with its duration, figures and timeline growing every second and the dashed limit drawn from the first model call, and then stopped at its dollar limit ([`docs/runs.png`](docs/runs.png) was taken mid-run). It was first checked only through its API.
+13. **"Replay and timeline" became a viewer for a folder of runs.** The design asked for "a small page that shows one run". A stranger's first question is which run to open, so `agent-tracer ui` lists every run in a folder (statuses, figures, why each ended, filter and search) and opens each on the timeline page. `serve` now starts the same viewer.
+14. **"Running" is inferred.** OpenTelemetry exports a span only when it ends, so nothing marks a run as started. A run with no end is shown as running while spans keep arriving, and as unfinished once nothing has been written for five minutes. A model call that takes longer than that shows the run as unfinished until it returns.
+15. **Model calls repeat the run's agent and limits** (`agent_tracer.run.agent`, `agent_tracer.budget.usd`, `agent_tracer.budget.steps`). They are on the run's span too, but that span arrives last, and a live view needs the limit to draw the cost pen against.
+16. **Two decorators and a run block became one import and two lines.** `at.run` builds a tracer from the environment the first time it is used: a run file per process, written span by span (not batched, so a live view and a crash both see every finished span), and an optional spool to a backend. The explicit `Tracer` is unchanged.
+17. **The package is split into a core and two extras.** `pip install agent-tracer` brings OpenTelemetry, httpx and PyYAML (and what they need) only; `[ui]` adds FastAPI and uvicorn, `[providers]` the three provider SDKs. The design listed FastAPI in the stack; it is now needed only for the viewer.
+18. **The viewer serves its own fonts.** B612 and B612 Mono (SIL Open Font License) ship in the package, so the viewer makes no request to Google. A timeline written to a single HTML file still links Google Fonts, with system fallbacks, to stay one file.

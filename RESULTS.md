@@ -10,6 +10,19 @@ Everything here was measured on **2026-11-20**. Nothing is estimated. The one me
 | Conditions | Not pinned to a CPU core; other programs were open. Timer resolution 100 ns. |
 | Reproduce | `uv run agent-tracer measure all --out results/` (writes the JSON these tables are copied from) |
 
+## Re-run on 2026-11-27, on a Linux server
+
+Only the deterministic measurement was run again; overhead and lost spans depend on timing and the machine was shared, so they were not (the commands are in the README under Measurements).
+
+| | |
+|---|---|
+| Machine | AMD EPYC 9J14 96-Core Processor (8 logical CPUs), 31.3 GB RAM, Linux 7.0.0-1013-oracle (Ubuntu 24.04) |
+| Software | Python 3.15.2, opentelemetry-sdk 1.45.2, protobuf 7.36.2, agent-tracer 0.1.0 (main at the time of the run) |
+| Model | None: the same scripted model as below, priced as Claude Opus 5.5 and Claude Haiku 5.5 |
+| Reproduce | `uv run agent-tracer measure runaways --out results/` |
+
+**Runaway runs: the same as on 2026-11-20.** 10 of 10 runaways stopped within their limit, 9 of 11 healthy runs left alone (the same two, for the same reasons), and a median reservation of 33.15 times the call's cost. Every scenario was stopped by the same limit after the same number of model calls, at the same cost, as in the table in section 2; only the wall-clock seconds of two quick runs differed, by 0.01 s.
+
 ## 1. Overhead per call
 
 **What the design asked for:** ten thousand traced calls against the same calls untraced, reported per call, with a target of well under a millisecond.
@@ -118,4 +131,10 @@ Until then, the cost figures above rest on the price table, which [`test_prices.
 
 - **A real backend.** A traced run was sent to a local Jaeger (`jaegertracing/jaeger:latest`, image built 2026-11-05). All 4 of 4 spans were read back through Jaeger's API with their cost and token attributes.
 - **trajectory-gate import.** A run file written by this library was turned into a trajectory-gate case with `tg import-otel`. The case had the run's input, its tool call with arguments and result, and its final answer.
-- **Not yet checked:** Langfuse itself (it needs an account and keys); the live timeline page watched while a run is written (only its API was checked).
+- **Not yet checked:** Langfuse itself (it needs an account and keys).
+
+## Also checked on 2026-11-27
+
+- **The live view, watched.** The demo's live run was opened in the viewer (Chromium, through Playwright) while it was written: it was listed as running, its duration and figures grew, its timeline gained bars every couple of seconds with the dashed $1.00 limit drawn from the first model call, and it was then listed as stopped at its dollar limit after 19 model calls and $0.7959.
+- **The image.** `docker compose up --build` built `agent-tracer:dev` (429 MB on disk) and started the demo and the viewer with no key; `/healthz` answered from the host on 127.0.0.1:8040 with 8 runs once the demo had finished.
+- **A pip install.** In a fresh Python 3.15 virtual environment, `pip install ./agent-tracer` installed only OpenTelemetry (with protobuf and requests, which it needs), httpx and PyYAML besides the package; the README's three-line block, with the Anthropic SDK's HTTP call stubbed, wrote a priced run that `agent-tracer runs` listed, and `pip install "./agent-tracer[ui]"` served the viewer with its fonts.
