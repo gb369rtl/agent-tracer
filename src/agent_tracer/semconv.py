@@ -71,3 +71,4 @@ RESERVED_USD = "agent_tracer.guard.reserved.usd"
 RESERVED_INPUT_TOKENS = "agent_tracer.guard.reserved.input_tokens"
 STATE_DIFF = "agent_tracer.state.diff"
 STEP = "agent_tracer.step"
+STAND_IN = "agent_tracer.stand_in"  # resource attribute: the runs were recorded with a scripted stand-in model, not a real one

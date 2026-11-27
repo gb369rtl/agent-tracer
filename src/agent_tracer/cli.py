@@ -18,7 +18,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from .runview import RunView, Step, build, runs_in, stop_point
+from datetime import datetime
+
+from .runview import Folder, RunNotFound, RunSummary, RunView, Step, stop_point, summaries, view_of
 
 COLUMNS = ("step", "kind", "model/tool", "in", "out", "ms", "$", "Σ$", "note")
 
@@ -88,6 +90,29 @@ def render(view: RunView, collapse: bool = True) -> str:
     return "\n".join(parts)
 
 
+RUN_COLUMNS = ("run", "status", "agent", "started", "took", "calls", "in", "out", "$", "limit", "end")
+
+
+def runs_table(runs: list[RunSummary]) -> str:
+    """The runs index as text: the same columns the page shows."""
+    if not runs:
+        return "no runs"
+    rows = []
+    for r in runs:
+        started = datetime.fromtimestamp(r.start_ns / 1e9).strftime("%Y-%m-%d %H:%M:%S")
+        end = r.stop + (f" (moved to {r.downgraded_to})" if r.downgraded_to else "")
+        rows.append([r.run_id or r.trace_id[:16], r.status, r.agent or "-", started, f"{r.duration_ms / 1000:,.1f} s", str(r.model_calls),
+                     f"{r.input_tokens:,}", f"{r.output_tokens:,}", _usd(r.cost), "" if r.budget_usd is None else f"{r.budget_usd:.2f}",
+                     end + (" · stand-in model" if r.stand_in else "")])
+    widths = [max(len(RUN_COLUMNS[i]), *(len(row[i]) for row in rows)) for i in range(len(RUN_COLUMNS))]
+    right = {4, 5, 6, 7, 8, 9}
+
+    def line(cells: list[str]) -> str:
+        return "  ".join(c.rjust(widths[i]) if i in right else c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
+
+    return "\n".join([line(list(RUN_COLUMNS)), *(line(row) for row in rows)])
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -129,12 +154,22 @@ def main(argv: list[str] | None = None) -> int:
         out = demo(args.out)
         print(f"wrote {out}; try: agent-tracer show {out} --run loop")
         return 0
+    folder = Folder(args.runfile)
+    if not args.runfile.exists():
+        print(f"agent-tracer: {args.runfile} does not exist", file=sys.stderr)
+        return 1
+    folder.refresh()
+    for name, count in folder.bad_lines.items():
+        print(f"agent-tracer: skipped {count} line{'s' if count > 1 else ''} of {name} that {'are' if count > 1 else 'is'} not OTLP JSON",
+              file=sys.stderr)
     if args.command == "runs":
-        for r in runs_in(args.runfile):
-            cost = "?" if r["cost"] is None else f"{r['cost']:.4f}"
-            print(f"{r['run_id'] or '-':16}  {r['trace_id']}  {r['agent'] or '-':20}  {r['spans']:5} spans  ${cost:>8}  {r['end_reason']}")
+        print(runs_table(summaries(folder)))
         return 0
-    view = build(args.runfile, args.run)
+    try:
+        view = view_of(folder, args.run, where=str(args.runfile))
+    except RunNotFound as exc:
+        print(f"agent-tracer: {exc}", file=sys.stderr)
+        return 1
     if args.command == "show":
         print(render(view, collapse=not args.all))
     elif args.command == "timeline":
