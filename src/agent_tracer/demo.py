@@ -17,6 +17,12 @@ demo-error.jsonl holds a run whose provider fails part-way through.
 live/ is a disk spool (no destination, so it keeps every span) holding a run
 that reads one more document every turn until the guard stops it at its
 dollar limit; with --live it is written over about a minute.
+
+    agent-tracer demo --model anthropic:claude-haiku-5-5
+
+records one run of the same sample agent against a real model instead, with
+the provider's key from the environment and a $0.25 limit. It is not marked as a
+stand-in, because it is not one.
 """
 
 from __future__ import annotations
@@ -157,3 +163,37 @@ def fill(runs: str | Path, seed: int = 7, realistic: bool = True, live: bool = F
         if on_written is not None:
             on_written(written[-1])
     return written
+
+
+QUESTION = "Where is order 4471, and can I still return it? Use the tools; answer in two sentences."
+
+
+def real_run(runs: str | Path, spec: str, question: str = QUESTION, budget: Budget | None = None) -> tuple[Path, str]:
+    """One run of the sample agent against a real model ("provider:model"), with its key from the environment.
+    Returns the run file and the agent's answer (or why it ended without one)."""
+    from .llm import has_credentials, make_llm, parse_spec
+    from .llm.factory import KEY_VARS
+
+    provider, _ = parse_spec(spec)
+    if provider == "scripted":
+        raise ValueError("use the stand-in demo (no --model) for a scripted model")
+    from importlib.util import find_spec
+
+    sdk = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openai", "gemini": "google"}[provider]
+    if find_spec(sdk) is None:
+        raise PermissionError(f"{spec} needs the provider SDKs: pip install 'agent-tracer[providers]'")
+    if not has_credentials(provider):
+        raise PermissionError(f"{spec} needs {' or '.join(KEY_VARS[provider])} in the environment; without a key, run the demo with no --model")
+    out = Path(runs) / f"real-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+    tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False)
+    budget = budget or Budget(usd=0.25, steps=8, seconds=120)
+    try:
+        with tracer.run("support-agent", budget=budget):
+            answer = sample.run_agent(question, make_llm(spec), model=spec, max_turns=8) or "(no answer within 8 turns)"
+    except RunStopped as stop:
+        answer = f"(stopped by the guard: {stop})"
+    except LLMError as exc:
+        answer = f"(the provider failed: {exc})"
+    finally:
+        tracer.shutdown()
+    return out, answer

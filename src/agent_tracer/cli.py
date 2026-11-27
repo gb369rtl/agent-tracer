@@ -7,6 +7,7 @@
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
     agent-tracer demo [--runs DIR] [--live]       fill the runs folder with the sample agent's runs, offline
+    agent-tracer demo --model anthropic:claude-haiku-5-5   one run against a real model (needs its key)
     agent-tracer measure overhead|runaways|lost-spans|all [--out results/]   the Stage 7 measurements
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
@@ -141,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--live", action="store_true", help="record the last run slowly (about a minute), to watch it in the viewer")
     d.add_argument("--fast", action="store_true", help="no simulated latency")
     d.add_argument("--out", type=Path, default=None, help="write only the six-run demo file, here")
+    d.add_argument("--model", help="instead, record one run against a real model, e.g. anthropic:claude-haiku-5-5 (needs its key)")
     for name in ("ui", "serve"):
         u = sub.add_parser(name, help="the viewer: every run in the folder, and each run's timeline" if name == "ui" else "the same as ui")
         if name == "serve":
@@ -178,6 +180,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote {out}; try: agent-tracer show {out} --run loop")
             return 0
         runs = runs_folder(args.runs)
+        if args.model:
+            print(f"recording one run of the sample agent against {args.model} into {runs}/ (limit $0.25)", flush=True)
+            try:
+                out, answer = demo.real_run(runs, args.model)
+            except (ValueError, PermissionError) as exc:
+                print(f"agent-tracer: {exc}", file=sys.stderr)
+                return 1
+            print(f"  wrote {out}\n  the agent said: {answer}\nsee it with: agent-tracer ui --runs {runs}")
+            return 0
         print(f"recording the demo's runs into {runs}/ with a stand-in model (no key, no network)", flush=True)
         if args.live:
             print("the last run, live/, is written slowly: open the viewer now to watch it (agent-tracer ui)", flush=True)
