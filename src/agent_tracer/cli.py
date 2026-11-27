@@ -3,7 +3,7 @@
     agent-tracer runs RUNFILE                     every run in the file
     agent-tracer show RUNFILE [--run ID] [--all]  the verdict and the ledger
     agent-tracer timeline RUNFILE -o run.html     the timeline page, as one file
-    agent-tracer serve RUNFILE [--port 8040]      the timeline page, updating while the run is written
+    agent-tracer ui [--runs DIR] [--port 8040]    the viewer: every run in the folder, each run's timeline, live
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
     agent-tracer demo [--runs DIR] [--live]       fill the runs folder with the sample agent's runs, offline
@@ -141,8 +141,16 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--live", action="store_true", help="record the last run slowly (about a minute), to watch it in the viewer")
     d.add_argument("--fast", action="store_true", help="no simulated latency")
     d.add_argument("--out", type=Path, default=None, help="write only the six-run demo file, here")
+    for name in ("ui", "serve"):
+        u = sub.add_parser(name, help="the viewer: every run in the folder, and each run's timeline" if name == "ui" else "the same as ui")
+        if name == "serve":
+            u.add_argument("path", type=Path, nargs="?", default=None, help="a runs folder or one run file (default: the runs folder)")
+            u.add_argument("--run", help="print the link to this run (run id or trace id prefix)")
+        u.add_argument("--runs", type=Path, default=None, help=f"the runs folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
+        u.add_argument("--host", default="127.0.0.1", help="the address to listen on (default 127.0.0.1; there is no login)")
+        u.add_argument("--port", type=int, default=8040)
     for name, help_text in (("runs", "list the runs in a run file"), ("show", "print a run's verdict and ledger"),
-                            ("timeline", "write the timeline page"), ("serve", "serve the timeline page while the run is written"),
+                            ("timeline", "write the timeline page"),
                             ("would-stop", "where a lower dollar limit would have stopped the run"),
                             ("case", "print the command that turns the run into a trajectory-gate case")):
         s = sub.add_parser(name, help=help_text)
@@ -153,8 +161,6 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--all", action="store_true", help="do not collapse repeated calls")
         if name == "timeline":
             s.add_argument("-o", "--out", type=Path, default=Path("run.html"))
-        if name == "serve":
-            s.add_argument("--port", type=int, default=8040)
         if name == "would-stop":
             s.add_argument("--usd", type=float, required=True)
         if name == "case":
@@ -179,6 +185,15 @@ def main(argv: list[str] | None = None) -> int:
                   on_written=lambda p: print(f"  wrote {p.relative_to(runs) if p.is_relative_to(runs) else p}", flush=True))
         print(f"done; see them with: agent-tracer ui --runs {runs}   or   agent-tracer runs {runs}")
         return 0
+    if args.command in ("ui", "serve"):
+        try:
+            from .ui import serve
+        except ImportError as exc:  # FastAPI and uvicorn are the [ui] extra
+            print(f"agent-tracer: the viewer needs FastAPI and uvicorn ({exc.name} is missing): pip install 'agent-tracer[ui]'", file=sys.stderr)
+            return 1
+        path = getattr(args, "path", None) or runs_folder(args.runs)
+        serve(path, args.host, args.port, getattr(args, "run", None))
+        return 0
     folder = Folder(args.runfile)
     if not args.runfile.exists():
         print(f"agent-tracer: {args.runfile} does not exist", file=sys.stderr)
@@ -202,10 +217,6 @@ def main(argv: list[str] | None = None) -> int:
 
         write_page(view, args.out)
         print(f"wrote {args.out}")
-    elif args.command == "serve":
-        from .timeline import serve
-
-        serve(args.runfile, args.run, args.port)
     elif args.command == "would-stop":
         at = stop_point(view, args.usd)
         if at is None:

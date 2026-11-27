@@ -1,0 +1,18 @@
+/* Chart Recorder tokens, shared by the timeline page and the runs index.
+   Colour carries one meaning only: money against the limit (the vermilion pen).
+   Everything else is graphite, and shape tells things apart. */
+:root {
+  --paper: #FFFFFF; --panel: #F5F6F7;
+  --grid-minor: #FAE1D0; --grid-major: #F0B48C;
+  --ink: #1C1F23; --ink-2: #555C64;
+  --bar-model: #3A4048; --bar-tool: #1C1F23;
+  --cost: #B93A0B; --cost-tint: #FBE3D6;
+  --warn: #94530A; --bar-tint: #E9EBEE; --focus: #1C1F23;
+  --row: 24px; --names: 240px; --drawer: 32vh;
+  --sans: "B612", "Segoe UI", system-ui, sans-serif;
+  --mono: "B612 Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+.num, td.n, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

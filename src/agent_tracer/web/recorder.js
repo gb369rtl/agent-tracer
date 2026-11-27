@@ -2,13 +2,16 @@
 // Time runs left to right on a true scale; the vermilion pen is cumulative cost against the dashed limit.
 (() => {
   "use strict";
-  const ROW = 24, PAD = 124, NS = "http://www.w3.org/2000/svg";  // PAD: room right of the run for the limit and total labels
+  const ROW = 24, NS = "http://www.w3.org/2000/svg";
+  const names = () => $(".names").getBoundingClientRect().width || 240;  // the sticky name column (narrower on a phone)
+  const pad = () => Math.min(124, Math.max(84, $(".strip").clientWidth * 0.25));  // room right of the run for the limit and total labels
   const $ = (sel) => document.querySelector(sel);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let run = window.RUN, scale = null, selected = 0, nowMs = null;
+  let run = window.RUN, scale = null, selected = 0, nowMs = null, problem = "";
 
   const usd = (x) => x == null ? "?" : x >= 1 ? "$" + x.toFixed(2) : "$" + x.toFixed(4);
   const int = (x) => (x || 0).toLocaleString("en-US");
+  const limitUsd = (x) => x == null ? "?" : "$" + (x >= 0.1 || x === 0 ? x.toFixed(2) : String(+x.toPrecision(2)));
   const ms = (x) => x >= 10000 ? (x / 1000).toFixed(1) + " s" : Math.round(x).toLocaleString("en-US") + " ms";
   const plain = (a) => String(a).replace(/\b[a-z][\w.-]*:(?=[\w.-]+$)/i, "");  // "downgrade to anthropic:claude-haiku-5-5" -> "... claude-haiku-5-5"
   const guardText = (r) => `${plain(r.guard_action)} · ${r.guard_limit}`;
@@ -24,16 +27,20 @@
   function runline() {
     const v = run, stopped = v.end_reason.startsWith("stopped");
     const over = v.budget_usd != null && v.cost != null && v.cost > v.budget_usd * 0.9;
-    const status = v.finished ? v.end_reason.split(":")[0] : "open";
-    $(".runline").innerHTML =
+    const status = v.status || (v.finished ? v.end_reason.split(":")[0] : "open");
+    const back = window.SERVED ? `<a class="back" href="${esc(window.SERVED.index)}">&larr; all runs</a>` : "";
+    $(".runline").innerHTML = back +
       `<span>run <b class="num">${esc(v.run_id || v.trace_id.slice(0, 16))}</b> · ${esc(v.agent)}</span>` +
-      `<span class="status ${stopped ? "stopped" : ""}">${esc(status)}</span>` +
-      `<span class="num ${over ? "over" : ""}">${usd(v.cost)}${v.budget_usd != null ? " / " + usd(v.budget_usd) : ""}</span>` +
+      `<span class="status ${esc(status)} ${stopped ? "stopped" : ""}">${esc(status)}</span>` +
+      `<span class="num ${over ? "over" : ""}">${usd(v.cost)}${v.budget_usd != null ? " / " + limitUsd(v.budget_usd) : ""}</span>` +
       `<span class="num">${v.steps} model calls${v.budget_steps != null ? " / " + v.budget_steps : ""}</span>` +
       `<span class="num">${ms(v.duration_ms)}</span>` +
       `<span>${esc(v.models.join(" → ") || "no model calls")}</span>` +
+      (v.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in model</span>` : "") +
       `<span class="spark" title="Input tokens per model call; the shaded part was read from cache">input per call ${sparkline()}</span>`;
-    $(".verdict").innerHTML = esc(v.verdict) + (v.compared ? ` <small>${esc(v.compared)}</small>` : "");
+    $(".verdict").innerHTML = esc(v.verdict) + (v.compared ? ` <small>${esc(v.compared)}</small>` : "") +
+      (v.stand_in ? ` <small>Recorded with the offline demo's stand-in model: it is priced as ${esc(v.models.join(" and ") || "the model named")}, but no real model was called.</small>` : "") +
+      (problem ? ` <small class="problem">${esc(problem)}</small>` : "");
   }
 
   function sparkline() {
@@ -53,13 +60,13 @@
   // ---- the strip chart ------------------------------------------------------
   const units = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 6e4, 12e4, 3e5, 6e5];
   const span = () => Math.max(run.duration_ms, nowMs || 0, 1);
-  const fit = () => { scale = Math.max(($(".strip").clientWidth - 240 - PAD) / span(), 0.0005); };
+  const fit = () => { scale = Math.max(($(".strip").clientWidth - names() - pad()) / span(), 0.0005); };
   const unitFor = (pxPerMs) => units.find((u) => u * pxPerMs >= 7) || units[units.length - 1];
   const label = (t) => t >= 1000 ? (t / 1000).toFixed(t % 1000 ? 1 : 0) + "s" : t + "ms";
 
   function chart() {
     if (scale == null) fit();
-    const rows = run.rows, width = Math.ceil(span() * scale) + PAD, height = Math.max(rows.length, 4) * ROW;
+    const rows = run.rows, width = Math.ceil(span() * scale) + pad(), height = Math.max(rows.length, 4) * ROW;
     const unit = unitFor(scale), x = (t) => t * scale;
 
     // names column
@@ -116,7 +123,7 @@
     // the limit, dashed, and the pen: cumulative cost, stepping up as each model call returns
     if (run.budget_usd != null) {
       el("line", { x1: 0, x2: width, y1: y(run.budget_usd), y2: y(run.budget_usd), class: "limit" }, svg);
-      el("text", { x: x(span()) + 6, y: y(run.budget_usd) - 4, class: "limit-label" }, svg).textContent = `limit ${usd(run.budget_usd)}`;
+      el("text", { x: x(span()) + 6, y: y(run.budget_usd) - 4, class: "limit-label" }, svg).textContent = `limit ${limitUsd(run.budget_usd)}`;
     }
     let pts = [[0, y(0)]], total = 0;
     rows.forEach((r) => {
@@ -219,9 +226,9 @@
   }
 
   function zoom(factor) {
-    const strip = $(".strip"), centre = (strip.scrollLeft + strip.clientWidth / 2 - 240) / scale;
+    const strip = $(".strip"), centre = (strip.scrollLeft + strip.clientWidth / 2 - names()) / scale;
     scale *= factor; chart();
-    strip.scrollLeft = centre * scale - strip.clientWidth / 2 + 240;
+    strip.scrollLeft = centre * scale - strip.clientWidth / 2 + names();
   }
 
   document.addEventListener("click", (e) => {
@@ -249,15 +256,28 @@
 
   // ---- live: while the run is still being written, poll and let the now-pen advance ----
   if (window.LIVE) {
+    const api = window.SERVED ? window.SERVED.api : "api/run" + location.search;
+    const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     const tick = async () => {
+      let wait = 1000;
       try {
-        const next = await (await fetch("api/run" + location.search)).json();
-        const grew = next.rows.length !== run.rows.length;
-        run = next;
-        nowMs = run.finished ? null : Date.now() - run.started_ns / 1e6;
-        if (grew || !run.finished) { fit(); draw(); }
-      } catch (_) { /* the server went away; keep the last picture */ }
-      if (!run.finished) setTimeout(tick, 1000);
+        const res = await fetch(api, { cache: "no-store" });
+        if (res.status === 404) {
+          problem = "This run is no longer in the folder (its file was removed or replaced); the picture below is the last one read.";
+          nowMs = null; runline(); return;
+        }
+        if (!res.ok) throw new Error(String(res.status));
+        const next = await res.json();
+        const grew = next.rows.length !== run.rows.length, ended = next.finished !== run.finished;
+        run = next; problem = "";
+        nowMs = run.finished || run.status === "unfinished" ? null : Date.now() - run.started_ns / 1e6;
+        if (grew || ended || nowMs != null) { fit(); draw(); }
+        if (run.status === "unfinished") wait = 5000;
+      } catch (_) {
+        problem = `Lost contact with the viewer at ${clock(Date.now())}; trying again. The picture below is the last one read.`;
+        runline(); wait = 3000;
+      }
+      if (!run.finished) setTimeout(tick, wait);
     };
     setTimeout(tick, 1000);
     if (!reduced) {

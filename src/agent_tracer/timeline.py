@@ -2,8 +2,9 @@
 
 `write_page` makes a single self-contained HTML file (styles, script and data
 inline; only the B612 fonts come from Google Fonts, with system fallbacks).
-`serve` shows the same page while a run is still being written, re-reading the
-run file every second.
+The viewer (agent_tracer.ui) serves the same page for every run in a folder,
+with its own copy of the fonts, updating while a run is still being written.
+`app` is the earlier one-run server, kept for code that uses it.
 """
 
 from __future__ import annotations
@@ -22,8 +23,7 @@ PAGE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono&display=swap">
+{fonts}
 <style>{css}</style>
 </head>
 <body>
@@ -49,21 +49,31 @@ PAGE = """<!doctype html>
   <span>As a test case: <code id="case">{case}</code> <button id="copy" type="button">copy</button></span>
   <span class="keys"><kbd>W</kbd><kbd>S</kbd> zoom <kbd>A</kbd><kbd>D</kbd> pan <kbd>,</kbd><kbd>.</kbd> step <kbd>F</kbd> fit <kbd>Q</kbd> drawer</span>
 </footer>
-<script>window.RUN = {data}; window.LIVE = {live};</script>
+<script>window.RUN = {data}; window.LIVE = {live};{served}</script>
 <script>{js}</script>
 </body>
 </html>
 """
 
 
-def page(view: RunView, *, live: bool = False, runfile: str = "run.jsonl") -> str:
+GOOGLE_FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
+                '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono&display=swap">')
+
+
+def page(view: RunView, *, live: bool = False, runfile: str = "run.jsonl", served: dict[str, str] | None = None) -> str:
+    """The timeline page. `served` is set by the viewer: {"api": url of this run's JSON, "index": url of the runs
+    index, "static": url of the stylesheets and fonts}. Without it the page stands alone (fonts from Google Fonts,
+    with system fallbacks)."""
     data = view.to_json().replace("</", "<\\/")  # the JSON cannot close the script element
     case = f"tg import-otel {runfile} --case {view.agent}-{(view.run_id or view.trace_id)[:8]} --cases cases/"
+    fonts = f'<link rel="stylesheet" href="{html.escape(served["static"])}fonts.css">' if served else GOOGLE_FONTS
+    extra = f" window.SERVED = {json.dumps(served)};".replace("</", "<\\/") if served else ""
     return PAGE.format(
         title=html.escape(f"{view.agent} · run {view.run_id or view.trace_id[:16]}"),
-        css=(WEB / "recorder.css").read_text(encoding="utf-8"),
+        fonts=fonts,
+        css=(WEB / "tokens.css").read_text(encoding="utf-8") + (WEB / "recorder.css").read_text(encoding="utf-8"),
         js=(WEB / "recorder.js").read_text(encoding="utf-8"),
-        data=data, live=json.dumps(live), case=html.escape(case),
+        data=data, live=json.dumps(live), case=html.escape(case), served=extra,
     )
 
 
@@ -92,7 +102,7 @@ def app(runfile: str | Path, run: str | None = None):
 
 
 def serve(runfile: str | Path, run: str | None = None, port: int = 8040) -> None:
-    import uvicorn
+    """The viewer (agent_tracer.ui) over this file or folder, opening at `run`."""
+    from .ui import serve as viewer
 
-    print(f"timeline on http://127.0.0.1:{port}/  (Ctrl+C to stop)")
-    uvicorn.run(app(runfile, run), host="127.0.0.1", port=port, log_level="warning")
+    viewer(runfile, port=port, open_run=run)
