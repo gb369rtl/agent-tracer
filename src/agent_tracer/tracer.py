@@ -221,6 +221,11 @@ def _span_id(span: Span) -> str:
     return format(span.get_span_context().span_id, "016x")
 
 
+def _default(signature: inspect.Signature, name: str) -> Any:
+    param = signature.parameters.get(name)
+    return None if param is None or param.default is inspect.Parameter.empty else param.default
+
+
 def _error(span: Span, exc: BaseException) -> None:
     span.set_status(Status(StatusCode.ERROR, str(exc)[:200]))
     span.set_attribute(sc.ERROR_TYPE, type(exc).__name__)
@@ -235,10 +240,13 @@ class _ModelCall:
         bound = signature.bind_partial(*args, **kwargs)  # bound once, so the model can be swapped by name or by position
         arguments = bound.arguments
         model_arg = opts["model_arg"]
-        requested = run.model_override or arguments.get(model_arg) or "unknown"
+        given = arguments.get(model_arg) or _default(signature, model_arg)  # passed, or the parameter's default
+        bare = bool(opts["provider"]) and ":" not in str(given or "")  # the function takes "claude-opus-5-5", not "anthropic:..."
+        self.bare = bare
+        requested = run.model_override or given or "unknown"
         prov, _, model = requested.partition(":") if ":" in requested else (opts["provider"] or "unknown", "", requested)
         if run.model_override and model_arg in signature.parameters:
-            arguments[model_arg] = run.model_override  # an earlier downgrade holds for the rest of the run
+            arguments[model_arg] = self._as_given(run.model_override)  # an earlier downgrade holds for the rest of the run
         param = signature.parameters.get("max_tokens")
         fallback = param.default if param is not None and param.default is not inspect.Parameter.empty else opts["max_tokens"]
         self.max_tokens = arguments.get("max_tokens", fallback)  # the guard's worst case assumes the whole allowance is used
@@ -254,11 +262,15 @@ class _ModelCall:
                 run.model_override = decision.model
                 prov, _, model = decision.model.partition(":")
                 if model_arg in signature.parameters:
-                    arguments[model_arg] = decision.model
+                    arguments[model_arg] = self._as_given(decision.model)
         self.args, self.kwargs = bound.args, bound.kwargs
         self.provider, self.model, self.arguments = prov, model, arguments
         self.span: Span | None = None
         self.t0 = 0.0
+
+    def _as_given(self, spec: str) -> str:
+        """A model to switch to, in the form the function takes: "provider:model", or the bare id with provider= given."""
+        return spec.partition(":")[2] if self.bare and ":" in spec else spec
 
     def start(self) -> Span:
         run, opts = self.run, self.opts
