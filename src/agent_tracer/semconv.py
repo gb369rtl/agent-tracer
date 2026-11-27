@@ -68,6 +68,11 @@ COST_USD = "agent_tracer.cost.usd"
 COST_KNOWN = "agent_tracer.cost.known"
 COST_SOURCE = "agent_tracer.cost.source"  # price_table | provider_reported | unknown
 RUN_COST_USD = "agent_tracer.run.cost.usd"
+# tokens the provider's own total counts but no usage field explains: priced nowhere, so the cost may be low
+UNEXPLAINED_TOKENS = "agent_tracer.usage.unexplained_tokens"
+UNEXPLAINED_MAX_USD = "agent_tracer.cost.unexplained_max.usd"  # what they would cost at the output price
+RUN_UNEXPLAINED_TOKENS = "agent_tracer.run.unexplained_tokens"
+RUN_UNEXPLAINED_MAX_USD = "agent_tracer.run.cost.unexplained_max.usd"
 RUN_STEPS = "agent_tracer.run.steps"
 RUN_END_REASON = "agent_tracer.run.end_reason"
 BUDGET_USD = "agent_tracer.budget.usd"  # on the run and on each model call

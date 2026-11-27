@@ -24,6 +24,13 @@ class Tokens:
     web_searches: int = 0
     audio_input: int = 0  # the part of input that was audio, when the provider says (Gemini prices it apart)
     audio_cache_read: int = 0  # the part of cache_read that was audio
+    total_reported: int | None = None  # the provider's own total for the call, when it gives one (OpenAI, Gemini)
+
+    @property
+    def unexplained(self) -> int:
+        """Tokens in the provider's total that are in none of the parts this library prices (input and output).
+        Gemini users have been billed for such tokens (8.5x and about 50x the visible output in 2026 forum reports)."""
+        return max(self.total_reported - self.input - self.output, 0) if self.total_reported is not None else 0
 
     @property
     def uncached_input(self) -> int:
@@ -51,9 +58,11 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
     if hasattr(resp, "usage") and hasattr(resp, "message") and hasattr(resp, "provider"):  # agentllm Response
         u = resp.usage
         cached = u.cache_read_tokens + u.cache_write_tokens
+        total = (getattr(resp, "extra", None) or {}).get("total_tokens")
         return Reply(
             resp.provider, resp.model, resp.request_id, resp.stop,
-            Tokens(u.input_tokens + cached, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.reasoning_tokens),
+            Tokens(u.input_tokens + cached, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.reasoning_tokens,
+                   total_reported=int(total) if total is not None else None),
             u.cost_usd if u.cost_source == "provider_reported" else None,
         )
     usage = getattr(resp, "usage", None)
@@ -65,7 +74,8 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
         out_details = getattr(usage, "output_tokens_details", None)
         reasoning = (getattr(out_details, "reasoning_tokens", 0) or 0) if out_details else 0
         return Reply(provider or "openai", getattr(resp, "model", None), getattr(resp, "id", None), getattr(resp, "status", None),
-                     Tokens(usage.input_tokens, usage.output_tokens, read, write, reasoning, write_12h))
+                     Tokens(usage.input_tokens, usage.output_tokens, read, write, reasoning, write_12h,
+                            total_reported=getattr(usage, "total_tokens", None)))
     if usage is not None and hasattr(usage, "cache_read_input_tokens"):  # Anthropic Message
         read = usage.cache_read_input_tokens or 0
         write = usage.cache_creation_input_tokens or 0
@@ -86,7 +96,8 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
         choice = resp.choices[0] if getattr(resp, "choices", None) else None
         return Reply(provider or "openai", getattr(resp, "model", None), getattr(resp, "id", None),
                      getattr(choice, "finish_reason", None),
-                     Tokens(usage.prompt_tokens, usage.completion_tokens, cached, write, reasoning, audio_input=audio),
+                     Tokens(usage.prompt_tokens, usage.completion_tokens, cached, write, reasoning, audio_input=audio,
+                            total_reported=getattr(usage, "total_tokens", None)),
                      extra.get("cost") if provider == "openrouter" else None)
     meta = getattr(resp, "usage_metadata", None)
     if meta is not None:  # Gemini
@@ -98,7 +109,8 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
         audio = _modality(getattr(meta, "prompt_tokens_details", None), "AUDIO") + _modality(getattr(meta, "tool_use_prompt_tokens_details", None), "AUDIO")
         return Reply("gemini", getattr(resp, "model_version", None), getattr(resp, "response_id", None), finish,
                      Tokens((meta.prompt_token_count or 0) + tool_prompt, (meta.candidates_token_count or 0) + thoughts, cached, 0, thoughts,
-                            audio_input=audio, audio_cache_read=_modality(getattr(meta, "cache_tokens_details", None), "AUDIO")))
+                            audio_input=audio, audio_cache_read=_modality(getattr(meta, "cache_tokens_details", None), "AUDIO"),
+                            total_reported=getattr(meta, "total_token_count", None)))
     raise TypeError(f"cannot read usage from {type(resp).__name__}")
 
 
@@ -212,6 +224,18 @@ def cost(reply: Reply, model: str, *, cache_ttl: str | None = None, batch: bool 
             return None, "unknown"
         total += t.web_searches * fee / 1000
     return total, "price_table"
+
+
+def unexplained_max(reply: Reply, model: str, *, on: date | None = None, table: str | None = None) -> float | None:
+    """The most the unexplained tokens could cost: all of them at the output price, the dearest class (Gemini bills
+    thinking as output). None when there are none, when the provider reported the call's exact cost (which already
+    includes whatever it billed), or when there is no output price."""
+    n = reply.tokens.unexplained
+    if not n or reply.reported_cost is not None:
+        return None
+    entry = price(reply.provider, model, on, table)
+    out = _classes(entry, reply.tokens.input).get("output") if entry else None
+    return None if out is None else n * out / 1_000_000
 
 
 def estimate(input_tokens: int, max_output_tokens: int, provider: str, model: str, table: str | None = None, *, cache_ttl: str | None = None,

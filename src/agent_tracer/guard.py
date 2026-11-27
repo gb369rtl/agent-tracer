@@ -182,14 +182,15 @@ class Guard:
             if not run.cost_known or reserved is None:
                 self._stop("usd", "unknown", "this model has no price, so the dollar limit cannot be enforced")
             decision = Decision(None, reserved, needed_in)
-            if run.cost_usd + reserved > b.usd:
+            spent = run.spent_at_most  # tokens a provider counted but did not itemise are counted at the output price
+            if spent + reserved > b.usd:
 
                 def fits(spec: str) -> bool:
                     p, _, m = spec.partition(":")
                     cheaper = estimate(needed_in, max_tokens, p, m, **pricing)
-                    return cheaper is not None and run.cost_usd + cheaper <= b.usd
+                    return cheaper is not None and spent + cheaper <= b.usd
 
-                moved = self._limit("usd", round(run.cost_usd + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
+                moved = self._limit("usd", round(spent + reserved, 6), f"the next call could cross the ${b.usd:.2f} limit", cheaper_fits=fits)
                 if moved.model:
                     p, _, m = moved.model.partition(":")
                     decision = Decision(moved.model, estimate(needed_in, max_tokens, p, m, **pricing), needed_in)
@@ -221,7 +222,7 @@ class Guard:
         def fits(spec: str) -> bool:  # the cheaper model must fit the run's own limit and every shared one
             p, _, m = spec.partition(":")
             cheaper = estimate(needed_in, max_tokens, p, m, **pricing)
-            if cheaper is None or (self.budget.usd is not None and "usd" not in self.lifted and run.cost_usd + cheaper > self.budget.usd):
+            if cheaper is None or (self.budget.usd is not None and "usd" not in self.lifted and run.spent_at_most + cheaper > self.budget.usd):
                 return False
             ticket = shared.reserve(run, cheaper, skip)
             if isinstance(ticket, Ticket):

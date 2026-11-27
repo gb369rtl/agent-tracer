@@ -47,7 +47,7 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from . import messages as msg
 from . import semconv as sc
-from .costs import Reply, cost, from_response
+from .costs import Reply, cost, from_response, unexplained_max
 
 _current: ContextVar[Run | None] = ContextVar("agent_tracer_run", default=None)
 
@@ -87,6 +87,8 @@ class Run:
     input_tokens: int = 0
     output_tokens: int = 0
     steps: int = 0
+    unexplained_tokens: int = 0  # in providers' totals but in no usage field
+    unexplained_usd: float = 0.0  # what those could cost at the output price: the guard counts it as spent
     model_override: str | None = None
     end_reason: str = "completed"
     ledger: list[LedgerRow] = field(default_factory=list)
@@ -102,6 +104,11 @@ class Run:
     @property
     def total_usd(self) -> float | None:
         return self.cost_usd if self.cost_known else None
+
+    @property
+    def spent_at_most(self) -> float:
+        """What the guard counts as spent: the priced cost, plus the most the unexplained tokens could have cost."""
+        return self.cost_usd + self.unexplained_usd
 
     @property
     def labels(self) -> dict[str, Any]:
@@ -208,6 +215,9 @@ class Tracer:
                 span.set_attribute(sc.COST_KNOWN, run.cost_known)
                 if run.cost_known:
                     span.set_attribute(sc.RUN_COST_USD, round(run.cost_usd, 8))
+                if run.unexplained_tokens:
+                    span.set_attribute(sc.RUN_UNEXPLAINED_TOKENS, run.unexplained_tokens)
+                    span.set_attribute(sc.RUN_UNEXPLAINED_MAX_USD, round(run.unexplained_usd, 8))
                 _current.reset(token)
                 self.runs.append(run)
 
@@ -342,9 +352,16 @@ class _ModelCall:
             if run.guard is not None:
                 run.guard.settle(self.decision, None)  # the call happened but could not be read: count its worst case
             raise
-        if run.guard is not None:
-            run.guard.settle(self.decision, usd)
         t = reply.tokens
+        hidden_usd = unexplained_max(reply, self.model, table=run.tracer.price_table) if t.unexplained else None
+        if run.guard is not None:
+            run.guard.settle(self.decision, None if usd is None else usd + (hidden_usd or 0.0))
+        if t.unexplained:
+            span.set_attribute(sc.UNEXPLAINED_TOKENS, t.unexplained)
+            run.unexplained_tokens += t.unexplained
+            if hidden_usd is not None:
+                span.set_attribute(sc.UNEXPLAINED_MAX_USD, round(hidden_usd, 8))
+                run.unexplained_usd += hidden_usd
         span.set_attributes({sc.INPUT_TOKENS: t.input, sc.OUTPUT_TOKENS: t.output, sc.CACHE_READ_TOKENS: t.cache_read,
                              sc.CACHE_WRITE_TOKENS: t.cache_write, sc.REASONING_TOKENS: t.reasoning,
                              sc.COST_SOURCE: source, sc.COST_KNOWN: usd is not None})
