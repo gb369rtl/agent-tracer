@@ -64,9 +64,9 @@
 
   function row(g) {
     const filter = `${by}:${g.key}`, href = "./?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
-    const unknown = (g.unknown_cost_runs ? ` <span class="of" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "") +
-      (g.unexplained_tokens ? ` <span class="of" title="tokens in the providers' totals that no usage field explains; not priced` +
-        (g.unexplained_max ? `, up to ${usd(g.unexplained_max)} at the output price` : "") + `">+ ${int(g.unexplained_tokens)} unexplained tokens</span>` : "");
+    const unknown = (g.unknown_cost_runs ? `<span class="of note" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "") +
+      (g.unexplained_tokens ? `<span class="of note" title="tokens in the providers' totals that no usage field explains; not priced` +
+        (g.unexplained_max ? `, up to ${usd(g.unexplained_max)} at the output price` : "") + `">+ ${int(g.unexplained_tokens)} tokens unexplained</span>` : "");
     return `<tr><td class="l c-key"><a href="${esc(href)}" class="${g.key ? "" : "none"}">${esc(named(g))}</a></td>` +
       `<td class="n c-runs">${g.runs}</td><td class="n c-stopped">${g.stopped || ""}</td><td class="n c-calls">${int(g.model_calls)}</td>` +
       `<td class="n c-in">${int(g.input_tokens)}</td><td class="n c-out">${int(g.output_tokens)}</td>` +
