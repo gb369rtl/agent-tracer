@@ -40,7 +40,7 @@ svg.track .x { fill: var(--cost); font: 700 13px var(--sans); }
 svg.track .reserve { fill: var(--cost-tint); opacity: .85; }
 svg.track .pen { fill: none; stroke: var(--cost); stroke-width: 2; stroke-linejoin: round; }
 svg.track .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 6 4; }
-svg.track .limit-label, svg.track .guard-label { fill: var(--cost); font: 12px var(--mono); paint-order: stroke; stroke: var(--paper); stroke-width: 4px; }
+svg.track .limit-label, svg.track .guard-label { fill: var(--cost); font: 12px var(--sans); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--paper); stroke-width: 4px; }
 svg.track .guard-line { stroke: var(--cost); stroke-width: 1.5; }
 svg.track .now { stroke: var(--ink); stroke-width: 1; }
 svg.track .hit { fill: transparent; cursor: pointer; }
@@ -68,14 +68,14 @@ body.drawer-closed .drawer { display: none; }
 .drawer h3 { margin: 0 0 4px; font-size: 11px; font-weight: 400; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); }
 .drawer dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; margin: 0; }
 .drawer dt { color: var(--ink-2); }
-.drawer dd { margin: 0; font-family: var(--mono); text-align: right; }
+.drawer dd { margin: 0; font-family: var(--sans); font-variant-numeric: tabular-nums; text-align: right; }
 .drawer pre { margin: 0; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; background: var(--paper); padding: 6px 8px; border: 1px solid var(--bar-tint); max-height: 24vh; overflow: auto; }
 .diff .before { color: var(--ink-2); text-decoration: line-through; }
 .diff .after { color: var(--ink); font-weight: 700; }
 
 /* the foot: tools that answer "what would have stopped this sooner?" */
 .foot { display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; padding: 6px 16px; border-top: 1px solid var(--bar-tint); color: var(--ink-2); font-size: 12px; }
-.foot input { font: 13px var(--mono); width: 7ch; padding: 2px 4px; border: 1.5px solid var(--ink-2); background: var(--paper); color: var(--ink); }
+.foot input { font: 13px var(--sans); font-variant-numeric: tabular-nums; width: 7ch; padding: 2px 4px; border: 1.5px solid var(--ink-2); background: var(--paper); color: var(--ink); }
 .foot output { color: var(--ink); }
 .foot code { font: 12px var(--mono); color: var(--ink); background: var(--panel); padding: 2px 6px; }
 .foot button { font: 12px var(--sans); border: 1.5px solid var(--ink); background: var(--paper); padding: 2px 8px; cursor: pointer; }
