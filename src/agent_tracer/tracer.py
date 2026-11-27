@@ -145,6 +145,9 @@ class Tracer:
         agent_tracer.spool.DiskSpool) is used as given; an exporter is batched.
     resource: more resource attributes for every span, beside service.name
         (for example {"deployment.environment.name": "staging"}).
+    previous_names: also write each GenAI attribute the conventions renamed or removed in
+        2025-2026 under its previous name (gen_ai.system, gen_ai.usage.prompt_tokens,
+        gen_ai.prompt, ...; see semconv.PREVIOUS), for dashboards built on either.
     """
 
     def __init__(
@@ -159,6 +162,7 @@ class Tracer:
         batch: bool = True,
         price_table: str | None = None,
         resource: dict[str, Any] | None = None,
+        previous_names: bool = False,
     ):
         capture = "span_only" if capture is True else "no_content" if capture is False else capture
         if capture not in CAPTURE_MODES:
@@ -175,6 +179,7 @@ class Tracer:
         self.otel = self.provider.get_tracer("agent_tracer")
         self.masker = masker or (lambda value: value)
         self.price_table = price_table
+        self.previous_names = previous_names
         self.runs: list[Run] = []
 
     @contextmanager
@@ -208,8 +213,7 @@ class Tracer:
                 span.set_attribute(sc.ERROR_TYPE, type(exc).__name__)
                 raise
             finally:
-                span.set_attribute(sc.INPUT_TOKENS, run.input_tokens)
-                span.set_attribute(sc.OUTPUT_TOKENS, run.output_tokens)
+                span.set_attributes(sc.with_previous({sc.INPUT_TOKENS: run.input_tokens, sc.OUTPUT_TOKENS: run.output_tokens}, self.previous_names))
                 span.set_attribute(sc.RUN_STEPS, run.steps)
                 span.set_attribute(sc.RUN_END_REASON, run.end_reason)
                 span.set_attribute(sc.COST_KNOWN, run.cost_known)
@@ -236,6 +240,7 @@ class Tracer:
         if self.capture == "no_content":
             return
         encoded = {k: json.dumps(self.masker(v), ensure_ascii=False, default=str) for k, v in attributes.items() if v not in (None, [], {})}
+        encoded = sc.with_previous(encoded, self.previous_names)
         if not encoded:
             return
         if self.capture in ("span_only", "span_and_event"):
@@ -325,7 +330,7 @@ class _ModelCall:
             attrs[sc.RESERVED_USD] = round(self.decision.reserved_usd, 8)
         if self.decision is not None and self.decision.input_estimate is not None:
             attrs[sc.RESERVED_INPUT_TOKENS] = self.decision.input_estimate
-        self.span = run.tracer.otel.start_span(f"{op} {self.model}", kind=SpanKind.CLIENT, attributes=attrs)
+        self.span = run.tracer.otel.start_span(f"{op} {self.model}", kind=SpanKind.CLIENT, attributes=sc.with_previous(attrs, run.tracer.previous_names))
         if diff := run.take_diff():
             self.span.set_attribute(sc.STATE_DIFF, json.dumps(diff, default=str))
         if run.tracer.capture != "no_content":
@@ -362,9 +367,9 @@ class _ModelCall:
             if hidden_usd is not None:
                 span.set_attribute(sc.UNEXPLAINED_MAX_USD, round(hidden_usd, 8))
                 run.unexplained_usd += hidden_usd
-        span.set_attributes({sc.INPUT_TOKENS: t.input, sc.OUTPUT_TOKENS: t.output, sc.CACHE_READ_TOKENS: t.cache_read,
-                             sc.CACHE_WRITE_TOKENS: t.cache_write, sc.REASONING_TOKENS: t.reasoning,
-                             sc.COST_SOURCE: source, sc.COST_KNOWN: usd is not None})
+        span.set_attributes(sc.with_previous({sc.INPUT_TOKENS: t.input, sc.OUTPUT_TOKENS: t.output, sc.CACHE_READ_TOKENS: t.cache_read,
+                                              sc.CACHE_WRITE_TOKENS: t.cache_write, sc.REASONING_TOKENS: t.reasoning,
+                                              sc.COST_SOURCE: source, sc.COST_KNOWN: usd is not None}, run.tracer.previous_names))
         if reply.response_model:
             span.set_attribute(sc.RESPONSE_MODEL, reply.response_model)
         if reply.response_id:

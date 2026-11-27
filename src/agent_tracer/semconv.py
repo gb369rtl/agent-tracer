@@ -58,6 +58,27 @@ USER_ID = "enduser.id"
 CUSTOMER_ID = "agent_tracer.customer.id"
 TAGS = "agent_tracer.tags"
 
+# The names these attributes had before the conventions renamed or removed them in 2025-2026. With
+# Tracer(previous_names=True) (or AGENT_TRACER_PREVIOUS_NAMES=1) each is written under both names, so a
+# dashboard or backend mapping built on either keeps working: Langfuse still maps gen_ai.prompt and
+# gen_ai.completion, and instrumentations such as OpenLLMetry still emit them.
+PREVIOUS = {
+    PROVIDER: "gen_ai.system",  # renamed to gen_ai.provider.name
+    INPUT_TOKENS: "gen_ai.usage.prompt_tokens",  # renamed to gen_ai.usage.input_tokens
+    OUTPUT_TOKENS: "gen_ai.usage.completion_tokens",  # renamed to gen_ai.usage.output_tokens
+    CACHE_WRITE_TOKENS: "gen_ai.usage.cache_creation.input_tokens",  # renamed to gen_ai.usage.cache_write.input_tokens
+    INPUT_MESSAGES: "gen_ai.prompt",  # removed; replaced by the opt-in gen_ai.input.messages
+    OUTPUT_MESSAGES: "gen_ai.completion",  # removed; replaced by the opt-in gen_ai.output.messages
+}
+
+
+def with_previous(attributes: dict, previous: bool) -> dict:
+    """The attributes, plus each one's previous name when `previous` is set."""
+    if not previous:
+        return attributes
+    return {**attributes, **{PREVIOUS[k]: v for k, v in attributes.items() if k in PREVIOUS}}
+
+
 # well-known provider values; OpenRouter has none, so this library uses "openrouter"
 PROVIDER_VALUES = {"anthropic": "anthropic", "openai": "openai", "gemini": "gcp.gemini", "openrouter": "openrouter", "scripted": "scripted"}
 
