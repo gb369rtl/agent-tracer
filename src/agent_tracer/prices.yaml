@@ -1,29 +1,136 @@
 # Prices in US dollars per million tokens. A change here is a reviewed change.
 #
-# Each model has dated rows; a row applies from `from` (inclusive) until the next row for that model.
-# A model missing here gets cost "unknown" on its spans. It is never guessed.
+# Each model has dated rows; a row applies from `from` (inclusive) until the next row for that model, or
+# until its `until` day (inclusive) when it has one: a price the provider has said will change, with no
+# row yet for after, is unknown from that day on. A model missing here gets cost "unknown" on its spans.
+# It is never guessed. Every row names its source (`src`), listed under `sources` with the page and the day
+# it was read. A row's `from` is the day it was read, unless the source says when the price began.
 #
-# Token classes: input (uncached), cache_read, cache_write_5m, cache_write_1h, output.
-# Reasoning tokens are billed as output. long_context replaces every class once the
-# prompt is longer than `above` tokens. Server-side tools are priced per use.
-#
-# Source for every Anthropic row: platform.claude.com/docs/en/about-claude/pricing, read 2026-11-19.
-# Rows for OpenAI and Gemini models are added the same way once their figures are checked;
-# until then their calls show cost "unknown" (OpenRouter calls carry their own exact cost).
+# Token classes: input (uncached), cache_read, cache writes per lifetime (cache_write_<lifetime>), output,
+# and for providers that price audio input apart, input_audio and cache_read_audio. A row has only the
+# classes its source lists: a class used by a call but missing from its row makes that call's cost
+# unknown. Reasoning (thinking) tokens are billed as output. long_context replaces every class once the
+# prompt is longer than `above` tokens. Cache lifetimes are the provider's short and long ones (Anthropic
+# 5m and 1h, OpenAI 30m and 12h); a row may name its own (`lifetimes`). Server-side tools are priced per use.
+sources:
+  anthropic: {url: "https://platform.claude.com/docs/en/about-claude/pricing", read: 2026-11-19}
+  openai: {url: "https://developers.openai.com/api/docs/pricing", read: 2026-11-27,
+           note: "Standard tier. Cache-write rates (1.25x input for 30m, 2.5x for 12h) and read rates checked against developers.openai.com/api/docs/guides/prompt-caching the same day."}
+  gemini: {url: "https://ai.google.dev/gemini-api/docs/pricing", read: 2026-11-27,
+           note: "Paid tier, Standard (redirects to aistudio.google.com/docs/pricing). Context caching here is the per-token read price; storage per hour is billed apart and not per call."}
+  openrouter: {url: "https://openrouter.ai/api/v1/models", read: 2026-11-27,
+               note: "OpenRouter's own published prices per model (its pricing and overrides fields). OpenRouter states it passes providers' prices through without markup (openrouter.ai/docs/faq), but they can differ from the provider's own list price: google/gemini-3.8-flash is 10% above Google's. Each response's usage.cost is used when present; these rows serve the guard's reservation and responses without it."}
 providers:
   anthropic:
+    cache_lifetimes: [5m, 1h]
     modifiers:
       batch: 0.5             # Message Batches: half price on every token class
       inference_geo_us: 1.1  # inference_geo "us": 1.1x on every token class (4.6 and later models)
     server_tools:
       web_search: 10.00      # per 1,000 searches
+  openai:
+    cache_lifetimes: [30m, 12h]  # prompt_cache_options.ttl; GPT-5.6 and later charge for writes, earlier models do not
+  gemini: {}
+  openrouter:
+    cache_lifetimes: [5m, 1h]  # the Anthropic models'; rows for OpenAI models name their own
 models:
+  # ---- Anthropic -------------------------------------------------------------------------------
   anthropic:claude-opus-5-5:
-    - {from: 2026-01-01, input: 4.00, cache_write_5m: 5.00, cache_write_1h: 8.00, cache_read: 0.20, output: 20.00, fast: 2.0}
+    - {from: 2026-01-01, src: anthropic, input: 4.00, cache_write_5m: 5.00, cache_write_1h: 8.00, cache_read: 0.20, output: 20.00, fast: 2.0}
   anthropic:claude-sonnet-5-5:
-    - {from: 2026-01-01, input: 2.00, cache_write_5m: 2.50, cache_write_1h: 4.00, cache_read: 0.10, output: 10.00}
+    - {from: 2026-01-01, src: anthropic, input: 2.00, cache_write_5m: 2.50, cache_write_1h: 4.00, cache_read: 0.10, output: 10.00}
   anthropic:claude-haiku-5-5:
-    - {from: 2026-01-01, input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50,
+    - {from: 2026-01-01, src: anthropic, input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50,
        long_context: {above: 100000, input: 0.50, cache_write_5m: 0.625, cache_write_1h: 1.00, cache_read: 0.05, output: 2.50}}
   anthropic:claude-opus-5:
-    - {from: 2026-01-01, input: 5.00, cache_write_5m: 6.25, cache_write_1h: 10.00, cache_read: 0.50, output: 25.00}
+    - {from: 2026-01-01, src: anthropic, input: 5.00, cache_write_5m: 6.25, cache_write_1h: 10.00, cache_read: 0.50, output: 25.00}
+
+  # ---- OpenAI (Standard tier; long context is a prompt over 272K tokens) -------------------------
+  openai:gpt-6.2-astra:
+    - {from: 2026-11-27, src: openai, input: 8.00, cache_read: 0.40, cache_write_30m: 10.00, cache_write_12h: 20.00, output: 40.00,
+       long_context: {above: 272000, input: 16.00, cache_read: 0.80, cache_write_30m: 20.00, cache_write_12h: 40.00, output: 60.00}}
+  openai:gpt-6.2-sol:
+    - {from: 2026-11-27, src: openai, input: 2.00, cache_read: 0.10, cache_write_30m: 2.50, cache_write_12h: 5.00, output: 10.00,
+       long_context: {above: 272000, input: 4.00, cache_read: 0.20, cache_write_30m: 5.00, cache_write_12h: 10.00, output: 15.00}}
+  openai:gpt-6.1-terra:
+    - {from: 2026-11-27, src: openai, input: 1.00, cache_read: 0.05, cache_write_30m: 1.25, cache_write_12h: 2.50, output: 5.00,
+       long_context: {above: 272000, input: 2.00, cache_read: 0.10, cache_write_30m: 2.50, cache_write_12h: 5.00, output: 7.50}}
+  openai:gpt-6-luna:
+    - {from: 2026-11-27, src: openai, input: 0.10, cache_read: 0.01, cache_write_30m: 0.125, cache_write_12h: 0.25, output: 0.50,
+       long_context: {above: 272000, input: 0.20, cache_read: 0.02, cache_write_30m: 0.25, cache_write_12h: 0.50, output: 0.75}}
+  openai:gpt-5.5:  # no charge for cache writes on GPT-5.5 and earlier
+    - {from: 2026-11-27, src: openai, input: 5.00, cache_read: 0.50, output: 30.00, long_context: {above: 272000, input: 10.00, cache_read: 1.00, output: 45.00}}
+  openai:gpt-5.4:
+    - {from: 2026-11-27, src: openai, input: 2.50, cache_read: 0.25, output: 15.00, long_context: {above: 272000, input: 5.00, cache_read: 0.50, output: 22.50}}
+  openai:gpt-5.4-mini:
+    - {from: 2026-11-27, src: openai, input: 0.75, cache_read: 0.075, output: 4.50}
+  openai:gpt-5.4-nano:
+    - {from: 2026-11-27, src: openai, input: 0.20, cache_read: 0.02, output: 1.25}
+  # not here: gpt-5.6-sol, whose promotional price ends on 2026-11-30 with no price given for after
+
+  # ---- Gemini (paid tier, Standard; cache_read is the context-caching price) ----------------------
+  gemini:gemini-4-carbon:
+    - {from: 2026-11-27, src: gemini, input: 2.00, cache_read: 0.10, output: 10.00}
+    - {from: 2026-12-01, src: gemini, input: 4.00, cache_read: 0.20, output: 20.00}   # announced on the page
+  gemini:gemini-4-argon:
+    - {from: 2026-11-27, src: gemini, input: 2.00, cache_read: 0.10, output: 10.00}
+    - {from: 2026-12-01, src: gemini, input: 4.00, cache_read: 0.20, output: 20.00}
+  gemini:gemini-4-neon:
+    - {from: 2026-11-27, src: gemini, input: 3.00, cache_read: 0.15, output: 15.00}
+  gemini:gemini-4-hydrogen:
+    - {from: 2026-11-27, src: gemini, input: 1.50, cache_read: 0.075, output: 7.50}
+  gemini:gemini-3.8-flash:
+    - {from: 2026-11-27, src: gemini, input: 0.75, cache_read: 0.075, output: 3.75}
+    - {from: 2027-01-01, src: gemini, input: 1.50, cache_read: 0.15, output: 7.50}
+  gemini:gemini-3.5-flash-lite:  # one input price for text, image, video and audio
+    - {from: 2026-11-27, src: gemini, input: 0.30, input_audio: 0.30, cache_read: 0.03, cache_read_audio: 0.03, output: 2.50}
+  gemini:gemini-3.1-pro-preview:
+    - {from: 2026-11-27, src: gemini, input: 2.00, cache_read: 0.20, output: 12.00, long_context: {above: 200000, input: 4.00, cache_read: 0.40, output: 18.00}}
+  gemini:gemini-3-flash-preview:
+    - {from: 2026-11-27, src: gemini, input: 0.50, input_audio: 1.00, cache_read: 0.05, cache_read_audio: 0.10, output: 3.00}
+  gemini:gemini-2.5-flash-lite:
+    - {from: 2026-11-27, src: gemini, input: 0.10, input_audio: 0.30, cache_read: 0.01, cache_read_audio: 0.03, output: 0.40}
+
+  # ---- OpenRouter (its own prices for the same models; usage.cost wins when the response has it) ---
+  openrouter:openai/gpt-6.2-astra:
+    - {from: 2026-11-27, src: openrouter, input: 8.00, cache_read: 0.4, cache_write_30m: 10.00, output: 40.00, lifetimes: [30m, 12h], long_context: {above: 272000, input: 16.00, cache_read: 0.8, cache_write_30m: 20.00, output: 60.00}}
+  openrouter:openai/gpt-6.2-sol:
+    - {from: 2026-11-27, src: openrouter, input: 2.00, cache_read: 0.1, cache_write_30m: 2.5, output: 10.00, lifetimes: [30m, 12h], long_context: {above: 272000, input: 4.00, cache_read: 0.2, cache_write_30m: 5.00, output: 15.00}}
+  openrouter:openai/gpt-6.1-terra:
+    - {from: 2026-11-27, src: openrouter, input: 1.00, cache_read: 0.05, cache_write_30m: 1.25, output: 5.00, lifetimes: [30m, 12h], long_context: {above: 272000, input: 2.00, cache_read: 0.1, cache_write_30m: 2.5, output: 7.5}}
+  openrouter:openai/gpt-6-luna:
+    - {from: 2026-11-27, src: openrouter, input: 0.1, cache_read: 0.01, cache_write_30m: 0.125, output: 0.5, lifetimes: [30m, 12h], long_context: {above: 272000, input: 0.2, cache_read: 0.02, cache_write_30m: 0.25, output: 0.75}}
+  openrouter:openai/gpt-5.5:
+    - {from: 2026-11-27, src: openrouter, input: 5.00, cache_read: 0.5, output: 30.00, long_context: {above: 272000, input: 10.00, cache_read: 1.00, output: 45.00}}
+  openrouter:openai/gpt-5.4:
+    - {from: 2026-11-27, src: openrouter, input: 2.5, cache_read: 0.25, output: 15.00, long_context: {above: 272000, input: 5.00, cache_read: 0.5, output: 22.5}}
+  openrouter:openai/gpt-5.4-mini:
+    - {from: 2026-11-27, src: openrouter, input: 0.75, cache_read: 0.075, output: 4.5}
+  openrouter:openai/gpt-5.4-nano:
+    - {from: 2026-11-27, src: openrouter, input: 0.2, cache_read: 0.02, output: 1.25}
+  openrouter:google/gemini-4-carbon:  # Google raises this on 2026-12-01; OpenRouter's price for then is not published yet
+    - {from: 2026-11-27, until: 2026-11-30, src: openrouter, input: 2.00, cache_read: 0.1, output: 10.00, input_audio: 2.00, cache_read_audio: 0.1}
+  openrouter:google/gemini-4-argon:
+    - {from: 2026-11-27, until: 2026-11-30, src: openrouter, input: 2.00, cache_read: 0.1, output: 10.00, input_audio: 2.00, cache_read_audio: 0.1}
+  openrouter:google/gemini-4-neon:
+    - {from: 2026-11-27, src: openrouter, input: 3.00, cache_read: 0.15, output: 15.00, input_audio: 3.00, cache_read_audio: 0.15}
+  openrouter:google/gemini-4-hydrogen:
+    - {from: 2026-11-27, src: openrouter, input: 1.5, cache_read: 0.075, output: 7.5, input_audio: 1.5, cache_read_audio: 0.075}
+  openrouter:google/gemini-3.8-flash:  # 10% above Google's own price; Google raises its price on 2027-01-01
+    - {from: 2026-11-27, until: 2026-12-31, src: openrouter, input: 0.825, cache_read: 0.0825, output: 4.125, input_audio: 0.825, cache_read_audio: 0.0825}
+  openrouter:google/gemini-3.5-flash-lite:
+    - {from: 2026-11-27, src: openrouter, input: 0.3, cache_read: 0.03, output: 2.5, input_audio: 0.3, cache_read_audio: 0.03}
+  openrouter:google/gemini-3.1-pro-preview:
+    - {from: 2026-11-27, src: openrouter, input: 2.00, cache_read: 0.2, output: 12.00, input_audio: 2.00, cache_read_audio: 0.2, long_context: {above: 200000, input: 4.00, cache_read: 0.4, output: 18.00, input_audio: 4.00, cache_read_audio: 0.4}}
+  openrouter:google/gemini-3-flash-preview:
+    - {from: 2026-11-27, src: openrouter, input: 0.5, cache_read: 0.05, output: 3.00, input_audio: 1.00, cache_read_audio: 0.1}
+  openrouter:google/gemini-2.5-flash-lite:
+    - {from: 2026-11-27, src: openrouter, input: 0.1, cache_read: 0.01, output: 0.4, input_audio: 0.3, cache_read_audio: 0.03}
+  openrouter:anthropic/claude-opus-5.5:
+    - {from: 2026-11-27, src: openrouter, input: 4.00, cache_read: 0.2, cache_write_5m: 5.00, cache_write_1h: 8.00, output: 20.00}
+  openrouter:anthropic/claude-sonnet-5.5:
+    - {from: 2026-11-27, src: openrouter, input: 2.00, cache_read: 0.1, cache_write_5m: 2.5, cache_write_1h: 4.00, output: 10.00}
+  openrouter:anthropic/claude-haiku-5.5:
+    - {from: 2026-11-27, src: openrouter, input: 0.1, cache_read: 0.01, cache_write_5m: 0.125, cache_write_1h: 0.2, output: 0.5, long_context: {above: 100000, input: 0.5, cache_read: 0.05, cache_write_5m: 0.625, cache_write_1h: 1.00, output: 2.5}}
+  openrouter:anthropic/claude-opus-5:
+    - {from: 2026-11-27, src: openrouter, input: 5.00, cache_read: 0.5, cache_write_5m: 6.25, cache_write_1h: 10.00, output: 25.00}
