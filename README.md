@@ -162,6 +162,7 @@ Everything is optional. Keys come only from the environment and are never writte
 | `AGENT_TRACER_RUNS` | `./runs` | The runs folder: `at.run` writes run files there; `ui` and `demo` read and fill it. In the image, `/data/runs`. |
 | `AGENT_TRACER_EXPORT` | `none` | Also send `at.run`'s spans to `langfuse`, `jaeger`, `phoenix` or `otlp`, through a disk spool in `<runs>/.spool`. |
 | `AGENT_TRACER_CAPTURE` | off | `1` (or a capture mode: `span_only`, `event_only`, `span_and_event`) records content, masked by `redact`. |
+| `AGENT_TRACER_PREVIOUS_NAMES` | off | `1` also writes each GenAI attribute the conventions renamed or removed in 2025-2026 under its previous name (`gen_ai.system`, `gen_ai.usage.prompt_tokens`, `gen_ai.usage.completion_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `gen_ai.prompt`, `gen_ai.completion`). Same as `Tracer(previous_names=True)` or `at.configure(previous_names=True)`. |
 | `OTEL_SERVICE_NAME` | `agent` | The service name on every span from `at.run`; also names its run files. |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | empty, empty, `https://cloud.langfuse.com` | For `AGENT_TRACER_EXPORT=langfuse` or `export.langfuse()`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | `http://localhost:4318` | For `AGENT_TRACER_EXPORT=otlp` or `export.otlp()`. |
@@ -242,6 +243,8 @@ Names follow [semantic-conventions-genai](https://github.com/open-telemetry/sema
 | Guard action | `guard {limit}` | `agent_tracer.guard.limit`, `.guard.value`, `.guard.action` |
 
 The resource carries `service.name`, anything passed as `Tracer(resource=...)`, and, for the demo's runs, `agent_tracer.stand_in`.
+
+**Older dashboards.** The conventions renamed `gen_ai.system` to `gen_ai.provider.name`, `gen_ai.usage.prompt_tokens` and `completion_tokens` to `input_tokens` and `output_tokens`, and `cache_creation` to `cache_write`, and replaced `gen_ai.prompt` and `gen_ai.completion` with the opt-in message attributes, all within 2025-2026; Langfuse still maps the old content names, and OpenLLMetry still emits them. `previous_names=True` (or `AGENT_TRACER_PREVIOUS_NAMES=1`) writes each of these under both names, with the same value, so a dashboard or backend mapping built on either keeps working. The list is `PREVIOUS` in [`semconv.py`](src/agent_tracer/semconv.py). It is off by default, because it doubles those attributes. OpenInference's `llm.*` names (Phoenix) are a different convention and are not written.
 
 Content follows the conventions' message shape (`role` and typed `parts`) and the four capture modes they name: `no_content` (the default), `span_only`, `event_only` and `span_and_event`. A masker runs on every piece of content before it is attached, and on the local ledger too: `redact` (emails, secrets and tokens, bearer headers, Luhn-checked card numbers, phone numbers), `drop_keys(...)`, `sizes_only` (structure and lengths, no text), and `chain(...)`. The patterns are a safety net. `drop_keys` on fields known to be private is the dependable tool.
 
