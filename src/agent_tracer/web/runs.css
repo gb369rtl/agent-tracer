@@ -8,6 +8,12 @@ a { color: var(--ink); }
 .runline b { font-weight: 700; }
 .runline code { font: 12px var(--mono); overflow-wrap: anywhere; }
 .viewer-note { margin-left: auto; color: var(--ink-2); font-size: 12px; }
+/* the two pages: runs and costs */
+.pages { display: flex; gap: 14px; }
+.pages a { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; text-decoration: none; color: var(--ink-2); padding: 2px 0;
+  border-bottom: 1.5px solid transparent; }
+.pages a:hover { color: var(--ink); border-bottom-color: var(--ink-2); }
+.pages a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 700; }
 .back { text-decoration: none; border-bottom: 1px solid var(--ink-2); }
 .back:hover { border-bottom-color: var(--ink); }
 .verdict { margin: 0; padding: 6px 16px 10px; font-size: 14px; max-width: 120ch; }
@@ -26,7 +32,7 @@ a { color: var(--ink); }
 .statuses button:focus-visible { position: relative; z-index: 2; outline-offset: 2px; }
 .search { display: flex; align-items: center; gap: 8px; }
 .search span { color: var(--ink-2); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
-.search input { font: 13px var(--mono); width: 34ch; max-width: 100%; min-height: 28px; padding: 2px 6px; border: 1.5px solid var(--ink-2); border-radius: 0;
+.search input { font: 13px var(--mono); width: 44ch; max-width: 100%; min-height: 28px; padding: 2px 6px; border: 1.5px solid var(--ink-2); border-radius: 0;
   background: var(--paper); color: var(--ink); }
 .search input:focus { border-color: var(--ink); }
 
@@ -42,7 +48,8 @@ table.runs { border-collapse: collapse; width: 100%; }
 .runs tbody tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--ink); }
 .runs td.c-run a { font-family: var(--mono); font-weight: 700; text-decoration: none; border-bottom: 1px solid var(--ink-2); }
 .runs td.c-run a:hover { border-bottom-color: var(--ink); }
-.runs td.c-model { color: var(--ink-2); max-width: 30ch; overflow: hidden; text-overflow: ellipsis; }
+.runs td.c-model { color: var(--ink-2); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
+.runs td.c-for { max-width: 20ch; overflow: hidden; text-overflow: ellipsis; }
 .runs td.c-end { white-space: normal; min-width: 22ch; }
 .runs td.c-end .moved { color: var(--ink-2); }
 .runs .of { color: var(--ink-2); }
@@ -62,6 +69,22 @@ svg.pen { vertical-align: middle; margin-left: 8px; }
 svg.pen .track { stroke: var(--grid-major); stroke-width: 1; }
 svg.pen .spent { stroke: var(--cost); stroke-width: 2; }
 svg.pen .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 2 2; }
+
+/* the costs page: one row per customer, user or day, with a graphite share of the total */
+.filters .by { margin-right: 8px; }
+.costs td.c-key a { font-family: var(--mono); font-weight: 700; text-decoration: none; border-bottom: 1px solid var(--ink-2); }
+.costs td.c-key a:hover { border-bottom-color: var(--ink); }
+.costs td.c-key a.none { font-family: var(--sans); font-weight: 400; font-style: italic; color: var(--ink-2); }
+.costs td.c-share { white-space: nowrap; }
+table.costs { width: auto; min-width: min(100%, 980px); }
+.costs th, .costs td { padding-left: 14px; padding-right: 14px; }
+.costs td.c-others { color: var(--ink-2); white-space: normal; min-width: 24ch; }
+svg.share { vertical-align: middle; margin-right: 6px; }
+svg.share .track { fill: var(--bar-tint); }
+svg.share .part { fill: var(--bar-model); }
+.costs tfoot th, .costs tfoot td { height: 30px; padding: 0 14px; text-align: right; border-top: 2px solid var(--ink); border-bottom: 0; font-weight: 700; }
+.costs tfoot th { text-align: left; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; position: static; border-bottom: 0; color: var(--ink); }
+.costs tbody tr { cursor: default; }
 
 /* empty and not-found states */
 .empty { padding: 20px 16px 28px; max-width: 86ch; }
@@ -90,7 +113,7 @@ svg.pen .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 2 2; 
   .runs, .runs tbody { display: block; }
   .runs tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 12px; align-items: baseline; padding: 9px 12px;
     border-bottom: 1px solid var(--bar-tint);
-    grid-template-areas: "status run money" "agent model model" "sum sum took" "started end end"; }
+    grid-template-areas: "status run money" "agent model model" "for for for" "sum sum took" "started end end"; }
   .runs td { display: block; height: auto; padding: 0; border: 0; text-align: left; white-space: nowrap; min-width: 0; }
   .runs td.c-calls, .runs td.c-in, .runs td.c-out { display: none; }
   .runs td.c-sum { display: block; grid-area: sum; color: var(--ink); }
@@ -99,11 +122,25 @@ svg.pen .limit { stroke: var(--cost); stroke-width: 1.5; stroke-dasharray: 2 2; 
   .runs td.c-money { grid-area: money; text-align: right; }
   .runs td.c-money svg.pen { display: none; }
   .runs td.c-agent { grid-area: agent; overflow: hidden; text-overflow: ellipsis; }
+  .runs td.c-for { grid-area: for; max-width: none; color: var(--ink-2); }
+  .runs td.c-for:not(:empty)::before { content: "for "; font: 10px var(--sans); letter-spacing: .06em; text-transform: uppercase; }
   .runs td.c-model { grid-area: model; max-width: none; text-align: right; }
   .runs td.c-took { grid-area: took; text-align: right; }
   .runs td.c-started { grid-area: started; color: var(--ink-2); } .runs td.c-end { grid-area: end; min-width: 0; white-space: normal; text-align: right; }
-  .runs td.c-end:empty, .runs td.c-model:empty { display: none; }
+  .runs td.c-end:empty, .runs td.c-model:empty, .runs td.c-for:empty { display: none; }
   .runs tbody tr.sel td:first-child { box-shadow: none; }
   .runs tbody tr.sel { box-shadow: inset 3px 0 0 var(--ink); }
+  .pages { order: 3; width: 100%; }
+  /* costs on a phone: the name and the money on one line, the figures under them */
+  .costs tbody tr { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "key money" "sum share" "others others"; }
+  .costs td.c-key { grid-area: key; overflow: hidden; text-overflow: ellipsis; }
+  .costs td.c-runs, .costs td.c-stopped { display: none; }
+  .costs td.c-share { grid-area: share; text-align: right; }
+  .costs td.c-others { grid-area: others; min-width: 0; }
+  .costs td.c-others:empty { display: none; }
+  .costs tfoot, .costs tfoot tr { display: block; }
+  .costs tfoot tr { display: flex; justify-content: space-between; padding: 9px 12px; border-top: 1.5px solid var(--ink); }
+  .costs tfoot th, .costs tfoot td { border: 0; height: auto; padding: 0; }
+  .costs tfoot td:not(.c-money) { display: none; }
 }
 .search input::-webkit-search-cancel-button { filter: grayscale(1); cursor: pointer; }

@@ -29,6 +29,15 @@ with at.run("support-agent", budget=at.Budget(usd=2.00)):   # one run, with a do
     answer = agent.handle(question)                         # every ask() inside is a span with tokens and cost
 ```
 
+Say who a run is for, and its cost can be added up by customer, by user and by day (the viewer's costs page, or `agent-tracer costs`):
+
+```python
+with at.run("support-agent", budget=at.Budget(usd=2.00), customer="acme", user="u-1042", tags=["chat"]):
+    answer = agent.handle(question)
+```
+
+They go on every span of the run, as `enduser.id` (OpenTelemetry's name for the end user), `agent_tracer.customer.id` and `agent_tracer.tags` (the conventions have no customer attribute). Use ids, not names or email addresses: they are not masked.
+
 Then `agent-tracer ui` and open http://127.0.0.1:8040. Each span is written to a run file in `./runs` (or `$AGENT_TRACER_RUNS`) as it ends, so the viewer shows the run while it is going, and a crash loses nothing that finished. If the run would cross $2.00, the guard refuses the call and raises `at.RunStopped`. Content (prompts, replies, tool arguments) is not recorded unless you set `AGENT_TRACER_CAPTURE=1`, and is then masked. `@at.traced_tool` does the same for tools. The [Configuration](#configuration) table lists the rest; `at.configure(...)` sets the same things in code.
 
 That block is run by the tests against the Anthropic SDK (with its HTTP call stubbed), so it stays true.
@@ -88,7 +97,7 @@ except RunStopped as stop:
 docker compose up --build
 ```
 
-Then open http://127.0.0.1:8040. No key is needed. A `demo` service fills a volume with runs of the sample support agent recorded with the stand-in model (four ordinary runs, a loop the guard stops, a run the guard moves to Haiku 5.5 and then stops at its dollar limit, a run whose provider fails), and writes one more run live over about a minute, so the index shows it running and its timeline grows. The `ui` service is the viewer over that volume, published on 127.0.0.1 only. `docker compose down` stops both (`down -v` also deletes the runs).
+Then open http://127.0.0.1:8040. No key is needed. A `demo` service fills a volume with runs of the sample support agent recorded with the stand-in model (four ordinary runs, a loop the guard stops, a run the guard moves to Haiku 5.5 and then stops at its dollar limit, a run whose provider fails, and nine ordinary runs dated one and two days back), and writes one more run live over about a minute, so the index shows it running and its timeline grows. Every run is for one of three made-up customers and one of their users, so the costs page has customers, users and days to add up. The `ui` service is the viewer over that volume, published on 127.0.0.1 only. `docker compose down` stops both (`down -v` also deletes the runs).
 
 To view your own runs instead:
 
@@ -115,6 +124,7 @@ The same runs in the terminal:
 uv run agent-tracer runs runs/                           # the index
 uv run agent-tracer show runs/demo.jsonl --run loop      # the verdict and the ledger
 uv run agent-tracer timeline runs/demo.jsonl --run spend -o spend.html   # one run as a self-contained page
+uv run agent-tracer costs --by customer                 # cost per customer (also --by user, --by day, --format csv)
 ```
 
 `show` prints something like:
@@ -155,6 +165,7 @@ Everything is optional. Keys come only from the environment and are never writte
 |---|---|
 | `agent-tracer ui` (`serve` is the same) | `--runs DIR` (default `$AGENT_TRACER_RUNS`, else `./runs`), `--host` (default `127.0.0.1`), `--port` (default `8040`). `serve PATH --run ID` also takes a single run file and prints the link to one run. |
 | `agent-tracer demo` | `--runs DIR`, `--live` (the last run takes about a minute), `--fast` (no simulated latency), `--out FILE` (only the six-run file), `--model provider:model` (one real run instead; $0.25 limit). |
+| `agent-tracer costs [RUNS]` | `--by customer\|user\|day` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`). RUNS defaults to the runs folder. |
 
 **Models.** The library calls no model of its own: it traces yours, and the viewer only reads files. Where models do appear:
 
@@ -185,7 +196,9 @@ There is no checker or judge role in this project.
 
 **A run** opens on the timeline page described below, with a way back. While the run is being written the page reads it every second: the "now" pen advances, bars appear, and the dashed limit is there from the first model call (each model call carries the run's limits, because the run's own span only arrives at its end). A run whose file is removed or replaced while you look at it says so, as does a lost connection; the last picture stays.
 
-Runs recorded with the stand-in model carry a `agent_tracer.stand_in` resource attribute, and the viewer marks them on the index and on the run. `/healthz` returns `{"status": "ok", "runs_dir": ..., "runs": ..., "files": ..., "model": "none: ..."}`. `/api/runs` (`?status=`, `?q=`) and `/api/run/{trace id}` return the same data as JSON.
+**Costs** (the `costs` link at the top) adds up the runs' cost by customer, by user or by day (UTC), with the number of runs, how many the guard stopped, model calls, tokens in and out, and each group's share of the total. It takes the same status filter and search as the index, and each customer, user or day opens the index filtered to its runs. A run with an unpriced model is counted in its group's runs and tokens but not in its dollars, and the figure is shown as `≥`, a lower bound. Keys: `/` search, `C`, `U`, `D` switch between customer, user and day. In the search on both pages, `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26` and `status:stopped` match that field exactly (`customer:` alone finds runs for no customer); other words match anywhere.
+
+Runs recorded with the stand-in model carry a `agent_tracer.stand_in` resource attribute, and the viewer marks them on the index and on the run. `/healthz` returns `{"status": "ok", "runs_dir": ..., "runs": ..., "files": ..., "model": "none: ..."}`. `/api/runs` (`?status=`, `?q=`), `/api/costs` (`?by=customer|user|day`, `?status=`, `?q=`) and `/api/run/{trace id}` return the same data as JSON.
 
 ## The guard
 
@@ -209,6 +222,7 @@ Names follow [semantic-conventions-genai](https://github.com/open-telemetry/sema
 
 | Span | Name | Attributes |
 |---|---|---|
+| Every span of a run | | `enduser.id`, `agent_tracer.customer.id`, `agent_tracer.tags` when the run names them |
 | Run | `invoke_agent {agent}` | `gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.usage.input_tokens`/`output_tokens`; `agent_tracer.run.id`, `.run.cost.usd`, `.run.steps`, `.run.end_reason`, `.budget.usd`, `.budget.steps`, `.cost.known` |
 | Model call | `chat {model}` (`generate_content` for Gemini) | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.request.max_tokens`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens` (including cached reads and writes), `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens`; `agent_tracer.cost.usd`, `.cost.source` (`price_table`, `provider_reported` or `unknown`), `.guard.reserved.usd`, `.guard.reserved.input_tokens`, `.state.diff`, `.step`, and the run's `.run.agent`, `.budget.usd` and `.budget.steps` (for a view of a run still being written). Opt-in content: `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions` |
 | Tool call | `execute_tool {tool}` | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `gen_ai.tool.type`, `error.type` and the `gen_ai.execute_tool.exception` event on failure. Opt-in: `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` |
@@ -224,7 +238,7 @@ Content follows the conventions' message shape (`role` and typed `parts`) and th
 
 ## Where spans go
 
-- `export.langfuse()` reads `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` (default `https://cloud.langfuse.com`) and posts to `/api/public/otel/v1/traces` with Basic auth and `x-langfuse-ingestion-version: 4`. On the way out, cost is copied into `langfuse.observation.cost_details` (so Langfuse shows this ledger's figure instead of computing its own), model calls are marked as generations, and the run id becomes `langfuse.session.id`. The spans themselves stay plain OpenTelemetry.
+- `export.langfuse()` reads `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST` (default `https://cloud.langfuse.com`) and posts to `/api/public/otel/v1/traces` with Basic auth and `x-langfuse-ingestion-version: 4`. On the way out, cost is copied into `langfuse.observation.cost_details` (so Langfuse shows this ledger's figure instead of computing its own), model calls are marked as generations, the run id becomes `langfuse.session.id`, and the run's user, tags and customer become `langfuse.user.id`, `langfuse.trace.tags` and `langfuse.trace.metadata.customer` on every span. The spans themselves stay plain OpenTelemetry.
 - `export.jaeger()`, `export.phoenix()`, or `export.otlp()` (which honours `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`). `export.from_env()` picks one from `AGENT_TRACER_EXPORT=langfuse|jaeger|phoenix|otlp|none`.
 - `DiskSpool(directory, destination)` appends every span to disk as it ends, as a line of OTLP JSON, and sends from disk in the background with a checkpoint. While the backend is down it retries with no limit other than the disk; a new process on the same directory sends what an earlier one left. Delivery is at least once. Writes are flushed to the operating system on every span, which survives the process being killed; `fsync=True` also survives power loss, at a cost per span that [RESULTS.md](RESULTS.md) gives. One spool directory belongs to one process at a time.
 - `HttpExporter(destination)` with the SDK's batch processor is the plain alternative. It loses spans in a crash or a long outage, as RESULTS.md shows.
@@ -241,6 +255,7 @@ agent-tracer runs RUNFILE                     # every run in the file or folder,
 agent-tracer show RUNFILE [--run ID] [--all]  # verdict and ledger; --all expands repeated calls
 agent-tracer timeline RUNFILE -o run.html     # the timeline page, one self-contained file
 agent-tracer ui [--runs DIR]                  # the viewer: every run in a folder, live (serve is the same)
+agent-tracer costs [RUNS] --by customer       # cost per customer, user or day; --format csv for a spreadsheet
 agent-tracer would-stop RUNFILE --usd 1.00    # which call a lower dollar limit would have refused
 agent-tracer case RUNFILE --case NAME         # the command that makes the run a trajectory-gate case
 ```
@@ -285,8 +300,9 @@ src/agent_tracer/
   spool.py       the write-ahead disk spool                      reconcile.py ledger against provider figures
   runfiles.py    a folder of run files and spools, read as it grows
   runview.py     the runs index and one run, read back           cli.py       the agent-tracer command
+  spend.py       cost added up by customer, user or day
   ui.py          the viewer: index, run pages, JSON, /healthz    timeline.py  the timeline page
-  web/           tokens, the index and timeline styles and scripts, B612 fonts (OFL)
+  web/           tokens, the index, costs and timeline styles and scripts, B612 fonts (OFL)
   demo.py        the offline demo, and one real run on request   sample/      the sample agent and scripted runaways
   measure/       overhead, runaways, lost spans, a stand-in OTLP receiver, the crash child
   llm/           agentllm, vendored: one client for Anthropic, OpenAI, Gemini and OpenRouter
