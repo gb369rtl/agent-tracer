@@ -8,27 +8,20 @@ from __future__ import annotations
 
 import json
 import statistics
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import semconv as sc
-from .export import read_run_file
+from .runfiles import Folder, SpanData
 
 MODEL_OPS = (sc.OP_CHAT, sc.OP_GENERATE_CONTENT)
+STATUSES = ("completed", "stopped", "error", "running", "unfinished")
+STALE_AFTER = 300.0  # seconds with no new span before a run with no end is called unfinished rather than running
 
-
-@dataclass
-class SpanData:
-    trace_id: str
-    span_id: str
-    parent_id: str
-    name: str
-    start_ns: int
-    end_ns: int
-    attrs: dict[str, Any]
-    events: list[dict[str, Any]]
-    error: bool
+__all__ = ["STATUSES", "Folder", "RunNotFound", "RunSummary", "RunView", "SpanData", "Step", "build", "read_spans", "runs_in", "stop_point",
+           "summaries", "view_of"]
 
 
 @dataclass
@@ -92,59 +85,151 @@ class RunView:
     verdict: str
     compared: str = ""
     started_ns: int = 0  # wall clock, for the live view's "now" pen
+    status: str = ""  # as the runs index words it: one of STATUSES
+    stop: str = ""  # why it ended, in a few words
+    stand_in: bool = False  # recorded with a scripted stand-in model
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), default=str)
 
 
+class RunNotFound(LookupError, ValueError):
+    """No such run (or no runs at all) in the file or folder."""
+
+
 # ---- reading --------------------------------------------------------------
-def _value(v: Any) -> Any:
-    kind = v.WhichOneof("value")
-    if kind is None:
-        return None
-    if kind == "array_value":
-        return [_value(x) for x in v.array_value.values]
-    if kind == "kvlist_value":
-        return {kv.key: _value(kv.value) for kv in v.kvlist_value.values}
-    return getattr(v, kind)
-
-
 def read_spans(path: str | Path) -> tuple[list[SpanData], dict[str, str]]:
-    """Every span in the file (or in every .jsonl file of a directory), de-duplicated by span id."""
-    path = Path(path)
-    files = sorted(path.glob("*.jsonl")) if path.is_dir() else [path]
-    spans: dict[str, SpanData] = {}
-    services: dict[str, str] = {}
-    for f in files:
-        for request in read_run_file(f):
-            for rs in request.resource_spans:
-                service = next((_value(kv.value) for kv in rs.resource.attributes if kv.key == "service.name"), "")
-                for ss in rs.scope_spans:
-                    for s in ss.spans:
-                        sid = s.span_id.hex()
-                        spans[sid] = SpanData(
-                            s.trace_id.hex(), sid, s.parent_span_id.hex(), s.name, s.start_time_unix_nano, s.end_time_unix_nano,
-                            {kv.key: _value(kv.value) for kv in s.attributes},
-                            [{"name": e.name, "attrs": {kv.key: _value(kv.value) for kv in e.attributes}} for e in s.events],
-                            s.status.code == 2,
-                        )
-                        services[s.trace_id.hex()] = service
-    return sorted(spans.values(), key=lambda s: s.start_ns), services
+    """Every span in the file (or in every .jsonl file under a folder), de-duplicated by span id."""
+    folder = Folder(path)
+    folder.refresh()
+    return sorted(folder.spans.values(), key=lambda s: s.start_ns), {t: folder.service(t) for t in folder.resources}
+
+
+@dataclass
+class RunSummary:
+    """One run as the runs index lists it."""
+
+    trace_id: str
+    run_id: str
+    agent: str
+    service: str
+    status: str  # one of STATUSES
+    end_reason: str  # as the run recorded it: "completed", "stopped: usd", "error: KeyError"
+    stop: str  # why it ended, in a few words: "dollar limit $0.60", "loop: search ×4", "LLMError in claude-opus-5-5"
+    start_ns: int
+    last_ns: int  # when the latest span ended (the run's own end, once it has one)
+    duration_ms: float
+    spans: int
+    model_calls: int
+    tool_calls: int
+    input_tokens: int
+    output_tokens: int
+    cost: float | None
+    budget_usd: float | None
+    budget_steps: int | None
+    models: list[str]
+    downgraded_to: str
+    stand_in: bool  # recorded with a scripted stand-in model, not a real one
+
+    def matches(self, query: str) -> bool:
+        q = query.strip().lower()
+        hay = " ".join([self.run_id, self.trace_id, self.agent, self.service, self.status, self.stop, *self.models]).lower()
+        return all(word in hay for word in q.split())
+
+
+def _root(spans: list[SpanData]) -> SpanData | None:
+    return next((s for s in spans if s.attrs.get(sc.OPERATION) == sc.OP_INVOKE_AGENT), None)
+
+
+def _plain(model: str) -> str:
+    return model.rsplit(":", 1)[-1]
+
+
+def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any] | None = None, *, now_ns: int | None = None,
+              stale_after: float = STALE_AFTER) -> RunSummary:
+    """The index row for one trace's spans (in start order)."""
+    root = _root(spans)
+    ra = root.attrs if root else {}
+    calls = [s for s in spans if s.attrs.get(sc.OPERATION) in MODEL_OPS]
+    tools = [s for s in spans if s.attrs.get(sc.OPERATION) == sc.OP_EXECUTE_TOOL]
+    guards = [s for s in spans if s.attrs.get(sc.GUARD_LIMIT)]
+    models: list[str] = []
+    for s in calls:
+        m = s.attrs.get(sc.REQUEST_MODEL, s.name)
+        if not models or models[-1] != m:
+            models.append(m)
+    costs = [s.attrs.get(sc.COST_USD) for s in calls if not s.error]
+    cost = ra.get(sc.RUN_COST_USD) if root else (None if any(c is None for c in costs) else round(sum(costs), 8))
+    start = root.start_ns if root else spans[0].start_ns
+    last = root.end_ns if root else max(s.end_ns for s in spans)
+    reason = ra.get(sc.RUN_END_REASON, "") if root else "running or interrupted"
+    if root is None:
+        now = time.time_ns() if now_ns is None else now_ns
+        status = "running" if (now - last) / 1e9 <= stale_after else "unfinished"
+    elif reason.startswith("stopped"):
+        status = "stopped"
+    elif reason.startswith("error") or (not reason and root.error):
+        status = "error"
+    else:
+        status = "completed"
+    downgrade = next((g for g in guards if str(g.attrs.get(sc.GUARD_ACTION, "")).startswith("downgrade to ")), None)
+    run_id = ra.get(sc.RUN_ID) or next((s.attrs[sc.RUN_ID] for s in spans if s.attrs.get(sc.RUN_ID)), "")
+    summary = RunSummary(
+        trace_id=spans[0].trace_id, run_id=str(run_id), agent=str(ra.get(sc.AGENT_NAME, "")), service=service, status=status,
+        end_reason=reason or ("error" if status == "error" else "completed"), stop="", start_ns=start, last_ns=last,
+        duration_ms=(last - start) / 1e6, spans=len(spans), model_calls=int(ra.get(sc.RUN_STEPS, len(calls))), tool_calls=len(tools),
+        input_tokens=int(ra.get(sc.INPUT_TOKENS, sum(s.attrs.get(sc.INPUT_TOKENS, 0) for s in calls))),
+        output_tokens=int(ra.get(sc.OUTPUT_TOKENS, sum(s.attrs.get(sc.OUTPUT_TOKENS, 0) for s in calls))),
+        cost=cost, budget_usd=ra.get(sc.BUDGET_USD), budget_steps=ra.get(sc.BUDGET_STEPS), models=models,
+        downgraded_to=_plain(str(downgrade.attrs[sc.GUARD_ACTION]).removeprefix("downgrade to ")) if downgrade else "",
+        stand_in=bool((resource or {}).get(sc.STAND_IN)) or any(s.attrs.get(sc.PROVIDER) == "scripted" for s in calls),
+    )
+    summary.stop = _stop_words(summary, spans, guards)
+    return summary
+
+
+def _stop_words(r: RunSummary, spans: list[SpanData], guards: list[SpanData]) -> str:
+    if r.status == "stopped":
+        stop = next((g for g in reversed(guards) if g.attrs.get(sc.GUARD_ACTION) == "stop"), None)
+        limit = str(stop.attrs[sc.GUARD_LIMIT]) if stop else r.end_reason.split(":", 1)[-1].strip()
+        value = str(stop.attrs.get(sc.GUARD_VALUE, "")) if stop else ""
+        if limit == "usd":
+            return "dollar limit: the model has no price" if value == "unknown" else (
+                f"dollar limit ${r.budget_usd:.2f}" if r.budget_usd is not None else "dollar limit")
+        if limit == "repeated_calls":
+            return f"loop: {value.replace(' x', ' ×')}" if value else "loop"
+        if limit == "steps":
+            return f"step limit {r.budget_steps or value}".strip()
+        if limit == "seconds":
+            return f"time limit, {value} s" if value else "time limit"
+        if limit == "tokens":
+            return "token limit"
+        return f"{limit} limit"
+    if r.status == "error":
+        kind = r.end_reason.split(":", 1)[-1].strip() if ":" in r.end_reason else "error"
+        failed = next((s for s in reversed(spans) if s.error and s.attrs.get(sc.OPERATION) != sc.OP_INVOKE_AGENT), None)
+        if failed is None:
+            return kind
+        where = failed.attrs.get(sc.REQUEST_MODEL) or failed.attrs.get(sc.TOOL_NAME) or failed.name
+        return f"{kind} in {where}"
+    if r.status == "unfinished":
+        return "no end recorded"
+    return ""
+
+
+def summaries(folder: Folder, *, now_ns: int | None = None, stale_after: float = STALE_AFTER) -> list[RunSummary]:
+    """Every run in the folder, oldest first."""
+    with folder.lock:
+        out = [summarize(spans, folder.service(trace), folder.resources.get(trace), now_ns=now_ns, stale_after=stale_after)
+               for trace, spans in folder.traces().items()]
+    return sorted(out, key=lambda r: r.start_ns)
 
 
 def runs_in(path: str | Path) -> list[dict[str, Any]]:
-    spans, _ = read_spans(path)
-    out: dict[str, dict[str, Any]] = {}
-    for s in spans:
-        r = out.setdefault(s.trace_id, {"trace_id": s.trace_id, "run_id": "", "agent": "", "start_ns": s.start_ns, "spans": 0,
-                                          "end_reason": "running or interrupted", "cost": None})
-        r["spans"] += 1
-        if s.attrs.get(sc.OPERATION) == sc.OP_INVOKE_AGENT:
-            r.update(run_id=s.attrs.get(sc.RUN_ID, ""), agent=s.attrs.get(sc.AGENT_NAME, ""), end_reason=s.attrs.get(sc.RUN_END_REASON, ""),
-                     cost=s.attrs.get(sc.RUN_COST_USD))
-        elif not r["run_id"] and s.attrs.get(sc.RUN_ID):
-            r["run_id"] = s.attrs[sc.RUN_ID]
-    return sorted(out.values(), key=lambda r: r["start_ns"])
+    """Every run in a run file or folder, oldest first, as plain dicts."""
+    folder = Folder(path)
+    folder.refresh()
+    return [asdict(r) for r in summaries(folder)]
 
 
 # ---- building the view ----------------------------------------------------
@@ -170,20 +255,33 @@ def _money(x: float | None) -> str:
 
 
 def build(path: str | Path, run: str | None = None) -> RunView:
-    """The run whose run id or trace id starts with `run`, or the last run in the file."""
-    spans, services = read_spans(path)
-    runs = runs_in(path)
-    if not runs:
-        raise ValueError(f"no spans in {path}")
-    if run:
-        match = [r for r in runs if r["run_id"].startswith(run) or r["trace_id"].startswith(run)]
-        if not match:
-            raise ValueError(f"no run {run!r} in {path}")
-        chosen = match[-1]
-    else:
-        chosen = runs[-1]
-    mine = [s for s in spans if s.trace_id == chosen["trace_id"]]
-    root = next((s for s in mine if s.attrs.get(sc.OPERATION) == sc.OP_INVOKE_AGENT), None)
+    """The run whose run id or trace id starts with `run`, or the last run in the file (or folder)."""
+    folder = Folder(path)
+    folder.refresh()
+    return view_of(folder, run, where=str(path))
+
+
+def view_of(folder: Folder, run: str | None = None, *, where: str = "", now_ns: int | None = None,
+            stale_after: float = STALE_AFTER) -> RunView:
+    """One run of an already-read folder: the one whose run id or trace id starts with `run`, or the last one."""
+    with folder.lock:
+        traces = folder.traces()
+        runs = summaries(folder, now_ns=now_ns, stale_after=stale_after)
+        where = where or str(folder.path)
+        if not runs:
+            raise RunNotFound(f"no spans in {where}")
+        if run:
+            match = [r for r in runs if r.run_id.startswith(run) or r.trace_id.startswith(run)]
+            if not match:
+                raise RunNotFound(f"no run {run!r} in {where}")
+            chosen = match[-1]
+        else:
+            chosen = runs[-1]
+        return _view(traces[chosen.trace_id], chosen, runs, now_ns)
+
+
+def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_ns: int | None = None) -> RunView:
+    root = _root(mine)
     t0 = root.start_ns if root else mine[0].start_ns
     t_end = root.end_ns if root else max(s.end_ns for s in mine)
 
@@ -223,14 +321,16 @@ def build(path: str | Path, run: str | None = None) -> RunView:
 
     ra = root.attrs if root else {}
     view = RunView(
-        trace_id=chosen["trace_id"], run_id=chosen["run_id"], agent=chosen["agent"] or "agent", service=services.get(chosen["trace_id"], ""),
+        trace_id=chosen.trace_id, run_id=chosen.run_id, agent=chosen.agent or "agent", service=chosen.service,
         finished=root is not None, end_reason=ra.get(sc.RUN_END_REASON, "running or interrupted"),
         duration_ms=(t_end - t0) / 1e6, cost=ra.get(sc.RUN_COST_USD, total if known else None) if root else (total if known else None),
         cost_known=bool(ra.get(sc.COST_KNOWN, known)), budget_usd=ra.get(sc.BUDGET_USD), budget_steps=ra.get(sc.BUDGET_STEPS),
         steps=ra.get(sc.RUN_STEPS, step), models=models, rows=rows, repeats=find_repeats(rows), verdict="", started_ns=t0,
+        status=chosen.status, stop=chosen.stop, stand_in=chosen.stand_in,
     )
-    view.verdict = verdict(view)
-    same_agent = [r["cost"] for r in runs if r["agent"] == view.agent and r["cost"] is not None and r["trace_id"] != view.trace_id]
+    quiet = ((time.time_ns() if now_ns is None else now_ns) - chosen.last_ns) / 1e9
+    view.verdict = verdict(view, quiet)
+    same_agent = [r.cost for r in runs if r.agent == view.agent and r.cost is not None and r.trace_id != view.trace_id]
     if len(same_agent) >= 3 and view.cost:
         median = statistics.median(same_agent)
         if median > 0:
@@ -270,12 +370,23 @@ def find_repeats(rows: list[Step], at_least: int = 3) -> list[Repeat]:
     return out
 
 
-def verdict(v: RunView) -> str:
-    """The run in one plain sentence: how it ended, and why."""
+def _ago(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{max(minutes, 1)} min"
+    hours = minutes // 60
+    return f"{hours} h {minutes % 60} min" if hours < 48 else f"{hours // 24} days"
+
+
+def verdict(v: RunView, quiet: float = 0.0) -> str:
+    """The run in one plain sentence: how it ended, and why. `quiet` is how long ago its latest span ended, in seconds."""
     last_guard = next((r for r in reversed(v.rows) if r.kind == "guard" and r.guard_action == "stop"), None)
     downgrade = next((r for r in v.rows if r.kind == "guard" and r.guard_action.startswith("downgrade")), None)
     reason = v.end_reason
-    if not v.finished:
+    if not v.finished and v.status == "unfinished":
+        text = (f"No end was recorded, and nothing new has been written for {_ago(quiet)}: the process most likely stopped "
+                f"before the run ended. {len(v.rows)} steps were recorded.")
+    elif not v.finished:
         text = f"Still running, or the process stopped before the run ended: {len(v.rows)} steps recorded so far."
     elif reason == "completed":
         share = f" ({v.cost / v.budget_usd:.0%} of the ${v.budget_usd:.2f} budget)" if v.budget_usd and v.cost is not None else ""
