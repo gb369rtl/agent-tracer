@@ -52,6 +52,11 @@
       `<line class="limit" x1="${w - 1}" x2="${w - 1}" y1="1" y2="12"/></svg>`;
   }
 
+  // a cost that may be low: the provider counted tokens its usage fields do not explain, and they are not priced
+  const hidden = (r) => r.unexplained_tokens && r.cost != null
+    ? `<abbr class="hidden-tokens" title="${int(r.unexplained_tokens)} tokens in the provider's totals that no usage field explains; not priced` +
+      (r.unexplained_max ? `, up to ${usd(r.unexplained_max)} at the output price` : "") + `">≥</abbr>` : "";
+
   // ---- the line under the header: the folder in one sentence ----------------
   function summary() {
     const c = data.counts, total = data.total;
@@ -61,7 +66,9 @@
     else {
       const parts = ["completed", "stopped", "error", "running", "unfinished"].filter((s) => c[s]).map((s) => `${c[s]} ${NAMES[s]}`);
       const spent = data.runs.reduce((s, r) => s + (r.cost || 0), 0);
-      text = `${plural(total, "run")}: ${parts.join(", ")}. ${usd(spent)} spent in all.`;
+      const unexplained = data.runs.filter((r) => r.unexplained_tokens);
+      text = `${plural(total, "run")}: ${parts.join(", ")}. ${unexplained.length ? "At least " : ""}${usd(spent)} spent in all.`;
+      if (unexplained.length) text += ` ${plural(unexplained.length, "run")} (marked ≥) had tokens the provider counted but did not itemise; they are not priced.`;
     }
     let html = esc(text);
     if (data.stand_in) html += ` <small>${data.stand_in === total ? (total === 1 ? "It was" : "All of them were") : `${data.stand_in} of ${total} were`} recorded with the offline demo's stand-in model: priced as the model named, but no real model was called.</small>`;
@@ -92,9 +99,9 @@
       `<td class="n c-took">${took(duration(r))}</td>` +
       `<td class="n c-calls">${r.model_calls}</td>` +
       `<td class="n c-in">${int(r.input_tokens)}</td><td class="n c-out">${int(r.output_tokens)}</td>` +
-      `<td class="n c-money">${usd(r.cost)}${limit}${pen(r)}</td>` +
+      `<td class="n c-money">${hidden(r)}${usd(r.cost)}${limit}${pen(r)}</td>` +
       `<td class="l c-sum num">${plural(r.model_calls, "call")} · ${int(r.input_tokens)} in · ${int(r.output_tokens)} out</td>` +
-      `<td class="l c-end">${esc(r.stop)}${moved}</td></tr>`;
+      `<td class="l c-end">${esc(r.stop)}${moved}${r.unexplained_tokens ? `<span class="unexplained">${r.stop ? " · " : ""}${int(r.unexplained_tokens)} tokens unexplained</span>` : ""}</td></tr>`;
   }
 
   function empty(list) {

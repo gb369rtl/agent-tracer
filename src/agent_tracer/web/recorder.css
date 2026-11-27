@@ -105,3 +105,4 @@ body.drawer-closed .drawer { display: none; }
 .runline .status.unfinished { border-style: dashed; color: var(--ink-2); border-color: var(--ink-2); }
 .standin { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); border: 1px dashed var(--ink-2); padding: 0 5px; }
 .verdict .problem { color: var(--warn); }
+abbr.hidden-tokens { text-decoration: none; border-bottom: 1px dotted var(--warn); color: var(--warn); margin-right: 1px; cursor: help; }

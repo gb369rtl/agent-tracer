@@ -43,6 +43,8 @@ class Step:
     total: float | None = None  # cumulative cost after this row
     reserved: float | None = None
     cost_source: str = ""
+    unexplained_tokens: int = 0  # in the provider's total but in no usage field
+    unexplained_max: float | None = None  # what they would cost at the output price
     error: str = ""
     guard_limit: str = ""
     guard_action: str = ""
@@ -93,6 +95,8 @@ class RunView:
     status: str = ""  # as the runs index words it: one of STATUSES
     stop: str = ""  # why it ended, in a few words
     stand_in: bool = False  # recorded with a scripted stand-in model
+    unexplained_tokens: int = 0  # tokens the providers counted but did not itemise, over the run
+    unexplained_max: float = 0.0  # what those could have cost at the output price: the cost may be low by up to this
     user: str = ""  # who the run was for
     customer: str = ""
     tags: list[str] = field(default_factory=list)
@@ -142,6 +146,8 @@ class RunSummary:
     customer: str = ""  # agent_tracer.customer.id
     tags: list[str] = field(default_factory=list)
     day: str = ""  # the UTC day the run started on, YYYY-MM-DD
+    unexplained_tokens: int = 0  # tokens the providers counted but did not itemise: the cost may be low
+    unexplained_max: float = 0.0  # what those could have cost at the output price
 
     def matches(self, query: str) -> bool:
         """Every word must match. `customer:X`, `user:X`, `tag:X`, `day:YYYY-MM-DD` and `status:X` match that field
@@ -224,6 +230,8 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         downgraded_to=_plain(str(downgrade.attrs[sc.GUARD_ACTION]).removeprefix("downgrade to ")) if downgrade else "",
         stand_in=bool((resource or {}).get(sc.STAND_IN)) or any(s.attrs.get(sc.PROVIDER) == "scripted" for s in calls),
         user=user, customer=customer, tags=tags, day=utc_day(start),
+        unexplained_tokens=sum(int(s.attrs.get(sc.UNEXPLAINED_TOKENS, 0)) for s in calls),
+        unexplained_max=round(sum(float(s.attrs.get(sc.UNEXPLAINED_MAX_USD, 0.0)) for s in calls), 8),
     )
     summary.stop = _stop_words(summary, spans, guards)
     return summary
@@ -361,6 +369,7 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
                              cache_read=a.get(sc.CACHE_READ_TOKENS, 0), cache_write=a.get(sc.CACHE_WRITE_TOKENS, 0),
                              reasoning=a.get(sc.REASONING_TOKENS, 0), cost=usd, total=total if known else None,
                              reserved=a.get(sc.RESERVED_USD), cost_source=a.get(sc.COST_SOURCE, ""),
+                             unexplained_tokens=int(a.get(sc.UNEXPLAINED_TOKENS, 0)), unexplained_max=a.get(sc.UNEXPLAINED_MAX_USD),
                              diff=_json(a.get(sc.STATE_DIFF)), **base))
         elif op == sc.OP_EXECUTE_TOOL:
             args, result = base["content"].get(sc.TOOL_ARGUMENTS), base["content"].get(sc.TOOL_RESULT)
@@ -381,6 +390,7 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
         cost_known=bool(ra.get(sc.COST_KNOWN, known)), budget_usd=chosen.budget_usd, budget_steps=chosen.budget_steps,
         steps=ra.get(sc.RUN_STEPS, step), models=models, rows=rows, repeats=find_repeats(rows), verdict="", started_ns=t0,
         status=chosen.status, stop=chosen.stop, stand_in=chosen.stand_in, user=chosen.user, customer=chosen.customer, tags=chosen.tags,
+        unexplained_tokens=chosen.unexplained_tokens, unexplained_max=chosen.unexplained_max,
     )
     quiet = ((time.time_ns() if now_ns is None else now_ns) - chosen.last_ns) / 1e9
     view.verdict = verdict(view, quiet)
@@ -476,6 +486,12 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
         text = f"Ended: {reason}."
     if downgrade is not None:
         text += f" Moved to {downgrade.guard_action.removeprefix('downgrade to ').split(':')[-1]} after model call {downgrade.step}."
+    if v.unexplained_tokens:
+        calls = [r for r in v.rows if r.kind == "model" and r.unexplained_tokens]
+        upto = f"; at the output price they would add up to {_money(v.unexplained_max)}" if v.unexplained_max else \
+            "; the provider reported this cost itself, so it includes them" if all(r.cost_source == "provider_reported" for r in calls) else ""
+        text += (f" Cost may be low: the provider's totals hold {v.unexplained_tokens:,} tokens that none of its usage fields explain, "
+                 f"on {len(calls)} of {sum(r.kind == 'model' for r in v.rows)} model calls, and they are not priced{upto}.")
     if not v.cost_known:
         unpriced = sorted({r.name for r in v.rows if r.kind == "model" and r.cost is None})
         text += f" Cost unknown: {', '.join(unpriced)} {'is' if len(unpriced) == 1 else 'are'} not in the price table."

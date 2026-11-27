@@ -35,6 +35,8 @@ class Group:
     unknown_cost_runs: int = 0  # runs whose cost is unknown: the cost above leaves them out
     stopped: int = 0  # runs the guard stopped
     stand_in: int = 0  # runs recorded with the stand-in model
+    unexplained_tokens: int = 0  # tokens the providers counted but did not itemise: not priced, so the cost may be low
+    unexplained_max: float = 0.0  # what they would cost at the output price
     first_ns: int = 0
     last_ns: int = 0
     share: float = 0.0  # of the known cost of every group shown
@@ -42,7 +44,8 @@ class Group:
 
     @property
     def cost_known(self) -> bool:
-        return self.unknown_cost_runs == 0
+        """The dollars are the whole cost: no run with an unpriced model, and no unexplained tokens."""
+        return self.unknown_cost_runs == 0 and self.unexplained_tokens == 0
 
 
 def _key(run: RunSummary, by: str) -> str:
@@ -73,6 +76,8 @@ def breakdown(runs: list[RunSummary], by: str) -> list[Group]:
             g.cost += r.cost
         g.stopped += r.status == "stopped"
         g.stand_in += r.stand_in
+        g.unexplained_tokens += r.unexplained_tokens
+        g.unexplained_max += r.unexplained_max
         g.first_ns, g.last_ns = min(g.first_ns, r.start_ns), max(g.last_ns, r.last_ns)
         other = _other(r, by)
         if other and other not in g.others:
@@ -106,10 +111,12 @@ def table(groups: list[Group], by: str) -> str:
     rows = [[g.key or f"(no {by})", str(g.runs), str(g.stopped), f"{g.model_calls:,}", f"{g.input_tokens:,}", f"{g.output_tokens:,}",
              ("≥" if not g.cost_known else "") + _usd(g.cost), f"{g.share:.0%}", str(g.unknown_cost_runs) if g.unknown_cost_runs else ""]
             for g in groups]
-    unknown = sum(g.unknown_cost_runs for g in groups)
+    unknown = sum(g.unknown_cost_runs for g in groups)  # runs on an unpriced model
+    hidden = sum(g.unexplained_tokens for g in groups)
+    lower = bool(unknown or hidden)  # the total is a lower bound
     rows.append(["total", str(sum(g.runs for g in groups)), str(sum(g.stopped for g in groups)), f"{sum(g.model_calls for g in groups):,}",
                  f"{sum(g.input_tokens for g in groups):,}", f"{sum(g.output_tokens for g in groups):,}",
-                 ("≥" if unknown else "") + _usd(sum(g.cost for g in groups)), "100%" if any(g.cost for g in groups) else "0%",
+                 ("≥" if lower else "") + _usd(sum(g.cost for g in groups)), "100%" if any(g.cost for g in groups) else "0%",
                  str(unknown) if unknown else ""])
     head = [label, *COLUMNS]
     widths = [max(len(head[i]), *(len(r[i]) for r in rows)) for i in range(len(head))]
@@ -118,9 +125,14 @@ def table(groups: list[Group], by: str) -> str:
         return "  ".join(c.ljust(widths[i]) if i == 0 else c.rjust(widths[i]) for i, c in enumerate(cells)).rstrip()
 
     out = [line(head), *(line(r) for r in rows[:-1]), line(["-" * w for w in widths]), line(rows[-1])]
-    if unknown:
-        out += ["", f"{unknown} run{'s' if unknown != 1 else ''} used a model with no price; {'its' if unknown == 1 else 'their'} cost is left out, "
+    unpriced = sum(g.unknown_cost_runs for g in groups)
+    if unpriced:
+        out += ["", f"{unpriced} run{'s' if unpriced != 1 else ''} used a model with no price; {'its' if unpriced == 1 else 'their'} cost is left out, "
                     "so a figure marked ≥ is the least that was spent."]
+    if hidden:
+        upto = sum(g.unexplained_max for g in groups)
+        out += ["", f"The providers' totals hold {hidden:,} tokens that their usage fields do not explain; they are not priced, so a figure "
+                    f"marked ≥ may be low" + (f" (by up to ${upto:.4f} at the output price)." if upto else ".")]
     if any(g.stand_in for g in groups):
         out += ["", "Some runs were recorded with the offline demo's stand-in model: priced as the model named, but no real model was called."]
     return "\n".join(out)
@@ -131,7 +143,7 @@ def to_csv(groups: list[Group], by: str) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow([by, "runs", "stopped", "model_calls", "input_tokens", "output_tokens", "cost_usd", "cost_complete", "unknown_cost_runs", "share",
-                "first_run_utc", "last_run_utc"])
+                "first_run_utc", "last_run_utc", "unexplained_tokens", "unexplained_max_usd"])
     from datetime import UTC, datetime
 
     def iso(ns: int) -> str:
@@ -139,5 +151,5 @@ def to_csv(groups: list[Group], by: str) -> str:
 
     for g in groups:
         w.writerow([g.key, g.runs, g.stopped, g.model_calls, g.input_tokens, g.output_tokens, f"{g.cost:.8f}", str(g.cost_known).lower(),
-                    g.unknown_cost_runs, f"{g.share:.4f}", iso(g.first_ns), iso(g.last_ns)])
+                    g.unknown_cost_runs, f"{g.share:.4f}", iso(g.first_ns), iso(g.last_ns), g.unexplained_tokens, f"{g.unexplained_max:.8f}"])
     return buf.getvalue()

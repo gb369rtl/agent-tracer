@@ -53,6 +53,8 @@ table.runs { border-collapse: collapse; width: 100%; }
 .runs td.c-end { white-space: normal; min-width: 22ch; }
 .runs td.c-end .moved { color: var(--ink-2); }
 .runs .of { color: var(--ink-2); }
+.runs td.c-end .unexplained { color: var(--warn); }
+abbr.hidden-tokens { text-decoration: none; border-bottom: 1px dotted var(--warn); color: var(--warn); margin-right: 1px; cursor: help; }
 .runs tr.running td.c-took { font-weight: 700; }
 .runs td.c-sum { display: none; }
 

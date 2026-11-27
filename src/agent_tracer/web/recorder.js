@@ -161,7 +161,7 @@
         `<td class="name" title="${esc(r.kind === "guard" ? r.guard_action : r.name)}">${esc(r.kind === "guard" ? guardText(r) : r.name)}${r.error ? " ✕" : ""}</td>` +
         `<td class="n">${isModel ? int(r.input_tokens) : ""}</td><td class="n">${isModel ? int(r.output_tokens) : ""}</td>` +
         `<td class="n">${r.kind === "guard" ? "" : Math.round(r.ms).toLocaleString("en-US")}</td>` +
-        `<td class="n">${isModel ? usd(r.cost) + share : ""}</td><td class="n">${r.kind === "guard" ? "" : usd(r.total)}</td></tr>`;
+        `<td class="n">${isModel ? (r.unexplained_tokens ? `<abbr class="hidden-tokens" title="${int(r.unexplained_tokens)} tokens in the provider's total that no usage field explains; not priced">≥</abbr>` : "") + usd(r.cost) + share : ""}</td><td class="n">${r.kind === "guard" ? "" : usd(r.total)}</td></tr>`;
     });
     $(".ledger tbody").innerHTML = html;
   }
@@ -173,7 +173,10 @@
     if (!r) { $(".drawer").innerHTML = "<h2>No steps recorded yet.</h2>"; return; }
     const facts = [["started", ms(r.start_ms)], ["took", ms(r.ms)]];
     if (r.kind === "model") facts.push(["input", int(r.input_tokens)], ["  cache read", int(r.cache_read)], ["  cache write", int(r.cache_write)],
-      ["output", int(r.output_tokens)], ["  reasoning", int(r.reasoning)], ["cost", usd(r.cost)], ["reserved first", usd(r.reserved)],
+      ["output", int(r.output_tokens)], ["  reasoning", int(r.reasoning)],
+      ...(r.unexplained_tokens ? [["unexplained", int(r.unexplained_tokens) + " in the provider's total, in no usage field"],
+        ["  not priced", r.unexplained_max != null ? "up to " + usd(r.unexplained_max) + " at the output price" : "the reported cost includes them"]] : []),
+      ["cost", (r.unexplained_tokens && r.unexplained_max != null ? "≥ " : "") + usd(r.cost)], ["reserved first", usd(r.reserved)],
       ["cost source", r.cost_source || "?"], ["total after", usd(r.total)]);
     if (r.kind === "tool") facts.push(["call id", r.call_id || "none"], ["total so far", usd(r.total)]);
     if (r.kind === "guard") facts.push(["limit", r.guard_limit], ["at", r.guard_value], ["action", r.guard_action]);
