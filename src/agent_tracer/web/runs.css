@@ -26,7 +26,7 @@ a { color: var(--ink); }
 .statuses button:focus-visible { position: relative; z-index: 2; outline-offset: 2px; }
 .search { display: flex; align-items: center; gap: 8px; }
 .search span { color: var(--ink-2); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
-.search input { font: 13px var(--mono); width: 30ch; max-width: 100%; min-height: 28px; padding: 2px 6px; border: 1.5px solid var(--ink-2); border-radius: 0;
+.search input { font: 13px var(--mono); width: 34ch; max-width: 100%; min-height: 28px; padding: 2px 6px; border: 1.5px solid var(--ink-2); border-radius: 0;
   background: var(--paper); color: var(--ink); }
 .search input:focus { border-color: var(--ink); }
 
