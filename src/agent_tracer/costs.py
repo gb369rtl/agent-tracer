@@ -20,12 +20,18 @@ class Tokens:
     cache_read: int = 0
     cache_write: int = 0
     reasoning: int = 0  # already inside output
-    cache_write_1h: int = 0  # the part of cache_write written with the 1-hour lifetime, when the provider says
+    cache_write_long: int = 0  # the part of cache_write written with the provider's longer lifetime (Anthropic 1h, OpenAI 12h), when it says
     web_searches: int = 0
+    audio_input: int = 0  # the part of input that was audio, when the provider says (Gemini prices it apart)
+    audio_cache_read: int = 0  # the part of cache_read that was audio
 
     @property
     def uncached_input(self) -> int:
         return max(self.input - self.cache_read - self.cache_write, 0)
+
+    @property
+    def cache_write_1h(self) -> int:  # the name before OpenAI's 12-hour lifetime was priced
+        return self.cache_write_long
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,15 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
             u.cost_usd if u.cost_source == "provider_reported" else None,
         )
     usage = getattr(resp, "usage", None)
+    if usage is not None and hasattr(usage, "input_tokens_details"):  # OpenAI Responses API
+        details = getattr(usage, "input_tokens_details", None)
+        read = (getattr(details, "cached_tokens", 0) or 0) if details else 0  # billed reads; excludes writes
+        write = _extra(details, "cache_write_tokens")
+        write_12h = _extra(_extra(details, "cache_write_tokens_details", None), "ttl_12h_tokens")
+        out_details = getattr(usage, "output_tokens_details", None)
+        reasoning = (getattr(out_details, "reasoning_tokens", 0) or 0) if out_details else 0
+        return Reply(provider or "openai", getattr(resp, "model", None), getattr(resp, "id", None), getattr(resp, "status", None),
+                     Tokens(usage.input_tokens, usage.output_tokens, read, write, reasoning, write_12h))
     if usage is not None and hasattr(usage, "cache_read_input_tokens"):  # Anthropic Message
         read = usage.cache_read_input_tokens or 0
         write = usage.cache_creation_input_tokens or 0
@@ -63,22 +78,51 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
     if usage is not None and hasattr(usage, "prompt_tokens"):  # OpenAI chat completion (also OpenRouter)
         details = getattr(usage, "prompt_tokens_details", None)
         cached = (getattr(details, "cached_tokens", 0) or 0) if details else 0
+        write = _extra(details, "cache_write_tokens")  # OpenRouter reports cache writes here
+        audio = (getattr(details, "audio_tokens", 0) or 0) if details else 0
         out_details = getattr(usage, "completion_tokens_details", None)
         reasoning = (getattr(out_details, "reasoning_tokens", 0) or 0) if out_details else 0
         extra = getattr(usage, "model_extra", None) or {}
         choice = resp.choices[0] if getattr(resp, "choices", None) else None
         return Reply(provider or "openai", getattr(resp, "model", None), getattr(resp, "id", None),
-                     getattr(choice, "finish_reason", None), Tokens(usage.prompt_tokens, usage.completion_tokens, cached, 0, reasoning),
+                     getattr(choice, "finish_reason", None),
+                     Tokens(usage.prompt_tokens, usage.completion_tokens, cached, write, reasoning, audio_input=audio),
                      extra.get("cost") if provider == "openrouter" else None)
     meta = getattr(resp, "usage_metadata", None)
     if meta is not None:  # Gemini
         cached = meta.cached_content_token_count or 0
         thoughts = meta.thoughts_token_count or 0
+        tool_prompt = getattr(meta, "tool_use_prompt_token_count", 0) or 0  # what a tool (search, code) fed back in: billed as input
         cand = resp.candidates[0] if getattr(resp, "candidates", None) else None
         finish = getattr(getattr(cand, "finish_reason", None), "name", None)
+        audio = _modality(getattr(meta, "prompt_tokens_details", None), "AUDIO") + _modality(getattr(meta, "tool_use_prompt_tokens_details", None), "AUDIO")
         return Reply("gemini", getattr(resp, "model_version", None), getattr(resp, "response_id", None), finish,
-                     Tokens(meta.prompt_token_count or 0, (meta.candidates_token_count or 0) + thoughts, cached, 0, thoughts))
+                     Tokens((meta.prompt_token_count or 0) + tool_prompt, (meta.candidates_token_count or 0) + thoughts, cached, 0, thoughts,
+                            audio_input=audio, audio_cache_read=_modality(getattr(meta, "cache_tokens_details", None), "AUDIO")))
     raise TypeError(f"cannot read usage from {type(resp).__name__}")
+
+
+def _extra(obj: Any, name: str, default: Any = 0) -> Any:
+    """A field the SDK's type may not declare yet: an attribute, a key, or one of pydantic's extra fields."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        value = obj.get(name)
+    else:
+        value = getattr(obj, name, None)
+        if value is None:
+            value = (getattr(obj, "model_extra", None) or {}).get(name)
+    return default if value is None else value
+
+
+def _modality(details: Any, modality: str) -> int:
+    """Gemini's per-modality token counts: [ModalityTokenCount(modality=AUDIO, token_count=...)]."""
+    total = 0
+    for d in details or ():
+        m = getattr(d, "modality", None)
+        if str(getattr(m, "name", m)).upper() == modality:
+            total += getattr(d, "token_count", 0) or 0
+    return total
 
 
 @lru_cache(maxsize=4)
@@ -88,12 +132,22 @@ def _table(path: str | None) -> dict[str, Any]:
 
 
 def price(provider: str, model: str, on: date | None = None, table: str | None = None) -> dict[str, Any] | None:
+    """The row that applies on `on` (today by default): the latest one that has begun, unless its `until` has passed."""
     entries = _table(table)["models"].get(f"{provider}:{model}")
     if not entries:
         return None
     on = on or date.today()
     valid = [e for e in entries if e["from"] <= on]
-    return max(valid, key=lambda e: e["from"]) if valid else None
+    if not valid:
+        return None
+    entry = max(valid, key=lambda e: e["from"])
+    return None if entry.get("until") is not None and on > entry["until"] else entry
+
+
+def _lifetimes(provider: str, entry: dict[str, Any], table: str | None) -> tuple[str, str]:
+    """The provider's short and long cache lifetimes (Anthropic 5m and 1h, OpenAI 30m and 12h)."""
+    found = entry.get("lifetimes") or (_table(table).get("providers", {}).get(provider) or {}).get("cache_lifetimes") or ["5m", "1h"]
+    return str(found[0]), str(found[1])
 
 
 def _classes(entry: dict[str, Any], input_tokens: int) -> dict[str, Any]:
@@ -120,12 +174,13 @@ def _multiplier(provider: str, entry: dict[str, Any], table: str | None, batch: 
     return m
 
 
-def cost(reply: Reply, model: str, *, cache_ttl: str = "5m", batch: bool = False, inference_geo: str | None = None, fast: bool = False,
+def cost(reply: Reply, model: str, *, cache_ttl: str | None = None, batch: bool = False, inference_geo: str | None = None, fast: bool = False,
          on: date | None = None, table: str | None = None) -> tuple[float | None, str]:
     """(dollars, source). Provider-reported cost wins. A price that is missing for any token class used,
     or for a modifier asked for, gives (None, "unknown"): a partial figure would look exact and be wrong.
 
-    cache_ttl is the lifetime assumed for cache writes the provider did not split by lifetime.
+    cache_ttl is the lifetime assumed for cache writes the provider did not split by lifetime (by default
+    the provider's short one: 5m for Anthropic, 30m for OpenAI).
     """
     if reply.reported_cost is not None:
         return float(reply.reported_cost), "provider_reported"
@@ -134,10 +189,13 @@ def cost(reply: Reply, model: str, *, cache_ttl: str = "5m", batch: bool = False
         return None, "unknown"
     t = reply.tokens
     c = _classes(entry, t.input)
-    other_ttl = "1h" if cache_ttl == "5m" else "5m"
-    unsplit = t.cache_write - t.cache_write_1h if cache_ttl == "5m" else t.cache_write
-    parts = [(t.uncached_input, c.get("input")), (t.cache_read, c.get("cache_read")), (unsplit, c.get(f"cache_write_{cache_ttl}")),
-             (t.cache_write_1h if cache_ttl == "5m" else 0, c.get(f"cache_write_{other_ttl}")), (t.output, c.get("output"))]
+    short, long = _lifetimes(reply.provider, entry, table)
+    ttl = cache_ttl or short
+    audio = max(t.audio_input - t.audio_cache_read, 0)  # uncached audio input
+    parts = [(max(t.uncached_input - audio, 0), c.get("input")), (audio, c.get("input_audio")),
+             (max(t.cache_read - t.audio_cache_read, 0), c.get("cache_read")), (t.audio_cache_read, c.get("cache_read_audio")),
+             (t.cache_write - t.cache_write_long, c.get(f"cache_write_{ttl}")), (t.cache_write_long, c.get(f"cache_write_{long}")),
+             (t.output, c.get("output"))]
     total = 0.0
     for n, p in parts:
         if n:
@@ -156,15 +214,18 @@ def cost(reply: Reply, model: str, *, cache_ttl: str = "5m", batch: bool = False
     return total, "price_table"
 
 
-def estimate(input_tokens: int, max_output_tokens: int, provider: str, model: str, table: str | None = None, *, cache_ttl: str = "5m",
+def estimate(input_tokens: int, max_output_tokens: int, provider: str, model: str, table: str | None = None, *, cache_ttl: str | None = None,
              batch: bool = False, inference_geo: str | None = None, fast: bool = False) -> float | None:
     """The most a call could cost: every input token at the dearest input class it could be billed as
-    (a cache write costs more than plain input), plus max_tokens of output, with the call's modifiers."""
+    (a cache write, or audio, can cost more than plain input), plus max_tokens of output, with the call's modifiers."""
     entry = price(provider, model, None, table)
     if entry is None:
         return None
     c = _classes(entry, input_tokens)
-    in_price = max(p for p in (c.get("input"), c.get(f"cache_write_{cache_ttl}")) if p is not None)
+    ttl = cache_ttl or _lifetimes(provider, entry, table)[0]
+    if c.get("input") is None:
+        return None
+    in_price = max(p for p in (c.get("input"), c.get("input_audio"), c.get(f"cache_write_{ttl}")) if p is not None)
     m = _multiplier(provider, entry, table, batch, inference_geo, fast)
     if m is None or c.get("output") is None:
         return None
