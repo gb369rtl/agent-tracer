@@ -30,7 +30,7 @@ import atexit
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -84,9 +84,13 @@ def default_tracer() -> Tracer:
 
 
 @contextmanager
-def run(agent: str, budget: Any = None, run_id: str | None = None) -> Iterator[Run]:
-    """A run of `agent` on the process's tracer: `with at.run("support-agent", budget=at.Budget(usd=2.00)):`."""
-    with default_tracer().run(agent, budget=budget, run_id=run_id) as current:
+def run(agent: str, budget: Any = None, run_id: str | None = None, *, user: str | None = None, customer: str | None = None,
+        tags: Iterable[str] | None = None) -> Iterator[Run]:
+    """A run of `agent` on the process's tracer: `with at.run("support-agent", budget=at.Budget(usd=2.00), customer="acme"):`.
+
+    user, customer and tags say who the run is for; they go on every span (`enduser.id`,
+    `agent_tracer.customer.id`, `agent_tracer.tags`), so cost can be added up by each."""
+    with default_tracer().run(agent, budget=budget, run_id=run_id, user=user, customer=customer, tags=tags) as current:
         yield current
 
 

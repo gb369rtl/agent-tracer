@@ -122,7 +122,7 @@ class Guard:
 
     # ---- recording ---------------------------------------------------
     def _span(self, limit: str, value: Any, action: str) -> None:
-        attrs = {sc.GUARD_LIMIT: limit, sc.GUARD_VALUE: str(value), sc.GUARD_ACTION: action, sc.RUN_ID: self.run.id}
+        attrs = {sc.GUARD_LIMIT: limit, sc.GUARD_VALUE: str(value), sc.GUARD_ACTION: action, sc.RUN_ID: self.run.id, **self.run.labels}
         with self.run.tracer.otel.start_as_current_span(f"guard {limit}", kind=SpanKind.INTERNAL, attributes=attrs):
             pass
         from .tracer import LedgerRow

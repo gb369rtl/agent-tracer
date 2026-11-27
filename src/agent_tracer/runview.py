@@ -10,6 +10,7 @@ import json
 import statistics
 import time
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,9 @@ class RunView:
     status: str = ""  # as the runs index words it: one of STATUSES
     stop: str = ""  # why it ended, in a few words
     stand_in: bool = False  # recorded with a scripted stand-in model
+    user: str = ""  # who the run was for
+    customer: str = ""
+    tags: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), default=str)
@@ -130,11 +134,25 @@ class RunSummary:
     models: list[str]
     downgraded_to: str
     stand_in: bool  # recorded with a scripted stand-in model, not a real one
+    user: str = ""  # enduser.id
+    customer: str = ""  # agent_tracer.customer.id
+    tags: list[str] = field(default_factory=list)
+    day: str = ""  # the UTC day the run started on, YYYY-MM-DD
 
     def matches(self, query: str) -> bool:
-        q = query.strip().lower()
-        hay = " ".join([self.run_id, self.trace_id, self.agent, self.service, self.status, self.stop, *self.models]).lower()
-        return all(word in hay for word in q.split())
+        """Every word must match. `customer:X`, `user:X`, `tag:X`, `day:YYYY-MM-DD` and `status:X` match that field
+        exactly; any other word must appear somewhere in the run id, agent, model, reason, user, customer, tags or day."""
+        hay = " ".join([self.run_id, self.trace_id, self.agent, self.service, self.status, self.stop, *self.models, self.user, self.customer,
+                        *self.tags, self.day]).lower()
+        fields = {"customer": [self.customer], "user": [self.user], "tag": self.tags, "day": [self.day], "status": [self.status]}
+        for word in query.strip().lower().split():
+            name, sep, value = word.partition(":")
+            if sep and name in fields:
+                if value not in (v.lower() for v in fields[name]):
+                    return False
+            elif word not in hay:
+                return False
+        return True
 
 
 def _root(spans: list[SpanData]) -> SpanData | None:
@@ -143,6 +161,21 @@ def _root(spans: list[SpanData]) -> SpanData | None:
 
 def _plain(model: str) -> str:
     return model.rsplit(":", 1)[-1]
+
+
+def utc_day(ns: int) -> str:
+    """The UTC calendar day of a time in nanoseconds since the epoch, as YYYY-MM-DD."""
+    return datetime.fromtimestamp(ns / 1e9, UTC).strftime("%Y-%m-%d")
+
+
+def _labels(spans: list[SpanData], root: SpanData | None) -> tuple[str, str, list[str]]:
+    """Who the run was for: from its own span, else from the first span that carries it (a run still being written)."""
+    for s in ([root] if root else []) + spans:
+        a = s.attrs
+        if sc.USER_ID in a or sc.CUSTOMER_ID in a or sc.TAGS in a:
+            tags = a.get(sc.TAGS) or []
+            return str(a.get(sc.USER_ID) or ""), str(a.get(sc.CUSTOMER_ID) or ""), [str(t) for t in (tags if isinstance(tags, list) else [tags])]
+    return "", "", []
 
 
 def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any] | None = None, *, now_ns: int | None = None,
@@ -175,6 +208,7 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
     downgrade = next((g for g in guards if str(g.attrs.get(sc.GUARD_ACTION, "")).startswith("downgrade to ")), None)
     run_id = ra.get(sc.RUN_ID) or next((s.attrs[sc.RUN_ID] for s in spans if s.attrs.get(sc.RUN_ID)), "")
     first = calls[0].attrs if calls else {}  # until the run's own span arrives, its model calls carry its agent and budget
+    user, customer, tags = _labels(spans, root)
     summary = RunSummary(
         trace_id=spans[0].trace_id, run_id=str(run_id), agent=str(ra.get(sc.AGENT_NAME) or first.get(sc.RUN_AGENT, "")), service=service, status=status,
         end_reason=reason or ("error" if status == "error" else "completed"), stop="", start_ns=start, last_ns=last,
@@ -185,6 +219,7 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         models=models,
         downgraded_to=_plain(str(downgrade.attrs[sc.GUARD_ACTION]).removeprefix("downgrade to ")) if downgrade else "",
         stand_in=bool((resource or {}).get(sc.STAND_IN)) or any(s.attrs.get(sc.PROVIDER) == "scripted" for s in calls),
+        user=user, customer=customer, tags=tags, day=utc_day(start),
     )
     summary.stop = _stop_words(summary, spans, guards)
     return summary
@@ -333,7 +368,7 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
         duration_ms=(t_end - t0) / 1e6, cost=ra.get(sc.RUN_COST_USD, total if known else None) if root else (total if known else None),
         cost_known=bool(ra.get(sc.COST_KNOWN, known)), budget_usd=chosen.budget_usd, budget_steps=chosen.budget_steps,
         steps=ra.get(sc.RUN_STEPS, step), models=models, rows=rows, repeats=find_repeats(rows), verdict="", started_ns=t0,
-        status=chosen.status, stop=chosen.stop, stand_in=chosen.stand_in,
+        status=chosen.status, stop=chosen.stop, stand_in=chosen.stand_in, user=chosen.user, customer=chosen.customer, tags=chosen.tags,
     )
     quiet = ((time.time_ns() if now_ns is None else now_ns) - chosen.last_ns) / 1e9
     view.verdict = verdict(view, quiet)

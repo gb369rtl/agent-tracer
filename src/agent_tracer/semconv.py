@@ -51,6 +51,13 @@ TOOL_EXCEPTION_EVENT = "gen_ai.execute_tool.exception"
 AGENT_NAME = "gen_ai.agent.name"
 ERROR_TYPE = "error.type"
 
+# who a run is for. `enduser.id` is OpenTelemetry's general attribute for the end user
+# (Development); the conventions have no customer or tenant attribute, so that one, and the
+# run's tags, live in this library's namespace. All three go on every span of the run.
+USER_ID = "enduser.id"
+CUSTOMER_ID = "agent_tracer.customer.id"
+TAGS = "agent_tracer.tags"
+
 # well-known provider values; OpenRouter has none, so this library uses "openrouter"
 PROVIDER_VALUES = {"anthropic": "anthropic", "openai": "openai", "gemini": "gcp.gemini", "openrouter": "openrouter", "scripted": "scripted"}
 
