@@ -32,6 +32,32 @@ On the same Linux server (AMD EPYC 9J14, 8 logical CPUs, 31.3 GB RAM, Linux 7.0.
 - **Prices, three sources against each other.** The OpenAI and Gemini rows were read from the providers' own pages and OpenRouter's from its published model list, all on 2026-11-27. For the 21 models OpenRouter lists that the table also prices from the provider, 96 of 99 prices agree exactly; the 3 that differ are Gemini 3.8 Flash, which OpenRouter lists 10% above Google (input $0.825 against $0.75 per million tokens). That is why OpenRouter calls are priced from OpenRouter's own rows.
 - **Not yet:** cost against the provider's invoice (needs admin keys), and any of this against a real model.
 
+## Timings on the Linux server, alone on the machine, 2026-11-27
+
+The overhead and lost-span measurements of sections 1 and 3, re-run on the Linux server (AMD EPYC 9J14, 8 logical CPUs, 31 GB, cloud block storage, Python 3.15.2, opentelemetry-sdk 1.45.2) with nothing else running (`agent-tracer measure overhead` and `measure lost-spans`). Raw files: [results/2026-11-27-server/](results/2026-11-27-server/).
+
+**Model calls**, added time per call (50,000 calls per arm; 5,000 for fsync):
+
+| Arm | Median | p99 | Laptop median / p99 (section 1) |
+|---|---:|---:|---:|
+| Spans with tokens and cost | 28 µs | 37 µs | 37 / 65 µs |
+| + budget guard | 36 µs | 47 µs | 48 / 119 µs |
+| + run file | 38 µs | 69 µs | 60 / 165 µs |
+| **+ disk spool** (the production setup) | **81 µs** | **104 µs** | 96 / 257 µs |
+| + spool with fsync on every span | 1,257 µs | 1,908 µs | 628 / 1,165 µs |
+
+Tool calls with spans, guard and spool: 38 µs median, 65 µs p99.
+
+**Lost spans**, standard batch exporter against the disk spool:
+
+| Scenario | Batch exporter lost | Disk spool lost |
+|---|---:|---:|
+| Collector down for a while (1,001 spans) | 248 | 0 |
+| A long run (5,001 spans) | 2,441 | 0 |
+| The process killed part-way (599 spans) | 87 | 0 |
+
+**Reading it.** The production setup adds about 0.08 ms to a model call at the median and 0.1 ms at p99 on this machine, less than on the laptop. Writing every span to disk with fsync costs about 1.3 ms here, twice the laptop's, as expected on networked cloud storage, so fsync stays off by default. The lost-span result is the same on both machines: the standard exporter drops spans under all three conditions and the spool drops none. The shared per-customer and per-day budgets added the same day (two small SQLite transactions per guarded call) are not in these numbers; there is no measurement for them yet.
+
 ## 1. Overhead per call
 
 **What the design asked for:** ten thousand traced calls against the same calls untraced, reported per call, with a target of well under a millisecond.

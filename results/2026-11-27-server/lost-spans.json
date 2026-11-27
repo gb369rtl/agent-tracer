@@ -1,0 +1,71 @@
+{
+  "measurement": "lost-spans",
+  "machine": {
+    "measured_at": "2026-11-27T16:12:58Z",
+    "cpu": "AMD EPYC 9J14 96-Core Processor",
+    "logical_cpus": 8,
+    "ram_gb": 31.3,
+    "os": "Linux 7.0.0-1013-oracle (#13~24.04.1-Ubuntu SMP PREEMPT Fri Sep 25 09:28:21 UTC 2026)",
+    "python": "3.15.2",
+    "packages": {
+      "agent-tracer": "0.1.0",
+      "opentelemetry-sdk": "1.45.2",
+      "protobuf": "7.36.2",
+      "httpx": "0.28.1"
+    }
+  },
+  "result": {
+    "outage": {
+      "batch": {
+        "emitted": 1001,
+        "received": 753,
+        "lost": 248,
+        "duplicated": 0,
+        "drain_seconds": 0.05
+      },
+      "spool": {
+        "emitted": 1001,
+        "received": 1001,
+        "lost": 0,
+        "duplicated": 0,
+        "drain_seconds": 0.05
+      }
+    },
+    "long": {
+      "batch": {
+        "emitted": 5001,
+        "received": 2560,
+        "lost": 2441,
+        "duplicated": 0,
+        "drain_seconds": 0.54
+      },
+      "spool": {
+        "emitted": 5001,
+        "received": 5001,
+        "lost": 0,
+        "duplicated": 0,
+        "drain_seconds": 0.86
+      }
+    },
+    "crash": {
+      "batch": {
+        "emitted": 599,
+        "received": 512,
+        "lost": 87,
+        "duplicated": 0,
+        "drain_seconds": null,
+        "received_before_the_crash": 512,
+        "exit_code": 9
+      },
+      "spool": {
+        "emitted": 599,
+        "received": 599,
+        "lost": 0,
+        "duplicated": 0,
+        "drain_seconds": 0.05,
+        "received_before_the_crash": 597,
+        "exit_code": 9
+      }
+    }
+  }
+}
