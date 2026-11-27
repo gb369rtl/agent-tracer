@@ -1,6 +1,6 @@
 # Results
 
-Everything here was measured on **2026-11-20**. Nothing is estimated. The one measurement that could not be made yet (cost accuracy, which needs provider keys) is marked as not measured.
+Measured on **2026-11-20**, with re-runs and real model calls on **2026-11-27**. Nothing is estimated. Cost accuracy against the provider's own figures needs provider admin keys and is marked as not measured.
 
 | | |
 |---|---|
@@ -112,9 +112,18 @@ Only the deterministic measurement was run again; overhead and lost spans depend
 
 After the outage, the spool had delivered everything within 0.08 s of the run ending (the backend had been back for 6 s). After the long outage it drained 5,001 spans in 1.3 s. After the crash, the new process sent the 90 spans the dead one had written but not yet sent in 0.1 s. "Emitted" in the crash rows counts spans the agent finished before it died. The run's own root span never ends in a crash, so it is in neither column. No duplicates were seen, although delivery is at least once by design.
 
-## 4. Cost accuracy: not measured
+## 4. Cost accuracy: against the invoice, not measured; against an independent calculation, matched
 
-**What the design asked for:** the ledger total against the provider's own usage figures for the same period.
+**What the design asked for:** the ledger total against the provider's own usage figures for the same period. That still needs provider admin keys and has not been done (below).
+
+**What was checked on 2026-11-27 instead: real calls, priced twice.** The sample agent ran once on Claude Opus 5.5 and once on Claude Haiku 5.5 (`agent-tracer demo --model anthropic:...`), through a separate local proxy that prices each response from the usage block Anthropic returns, with its own code and its own copy of the published prices. agent-tracer's figures and the proxy's agree to the millionth of a dollar:
+
+| Run | Model calls | agent-tracer | Independent calculation |
+|---|---:|---:|---:|
+| Claude Opus 5.5 | 2 | $0.009602 | $0.009602 |
+| Claude Haiku 5.5 (one call read 609 tokens from the prompt cache) | 3 | $0.000311 | $0.000311 |
+
+This shows the price table and the usage parsing are right for these models, including a cache read. It does not show that the provider bills what its list prices say; only the reconciliation below can. It is five calls, so it says nothing about rarer cases (cache writes at the one-hour rate, long-context pricing, batch discounts).
 
 This needs real calls and provider keys, which were not available. [`reconcile.py`](src/agent_tracer/reconcile.py) is ready and tested against the documented response shapes, but has not been run against the live APIs. When keys are provided, the plan is:
 
