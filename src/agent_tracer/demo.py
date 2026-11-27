@@ -14,6 +14,10 @@ demo.jsonl holds four ordinary runs, then:
 - spend: each call pulls a long document into the context; at the dollar limit
   the guard moves the run to Haiku 5.5, and stops it when even that would cross
 demo-error.jsonl holds a run whose provider fails part-way through.
+demo-quota.jsonl holds a run for bluebell that the guard stops at bluebell's
+shared daily limit: today's runs all share budgets.sqlite, a SharedBudget that
+records what each customer, user and everything spends today, and limits bluebell
+to $0.20 a day across every run.
 demo-history.jsonl holds ordinary runs from the two days before, so the costs page
 has more than one day to add up: they are recorded now, like the others, and their
 times are then moved back by whole days.
@@ -46,6 +50,7 @@ from .llm import LLMError, Turn
 from .masking import redact
 from .sample import agent as sample
 from .sample.runaways import Priced
+from .shared import SharedBudget
 from .spool import DiskSpool
 from .tracer import Tracer, traced_tool
 
@@ -54,7 +59,13 @@ STAND_IN = {sc.STAND_IN: True}
 # who each run is for: three customers and their users (made up)
 FOR = {"ok-1": ("acme", "u-1042", "chat"), "ok-2": ("northwind", "u-2210", "email"), "ok-3": ("acme", "u-1077", "chat"),
        "ok-4": ("bluebell", "u-3301", "chat"), "loop": ("northwind", "u-2210", "email"), "spend": ("acme", "u-1042", "chat"),
-       "overloaded": ("bluebell", "u-3301", "email"), "live": ("northwind", "u-2215", "chat")}
+       "overloaded": ("bluebell", "u-3301", "email"), "live": ("northwind", "u-2215", "chat"), "quota": ("bluebell", "u-3302", "chat")}
+BLUEBELL_PER_DAY = 0.20  # the demo's one shared limit: bluebell's dollars a day, across every run
+
+
+def shared_budget(runs: str | Path) -> SharedBudget:
+    """The demo's shared budget: budgets.sqlite in the runs folder, with bluebell limited to $0.20 a day."""
+    return SharedBudget(Path(runs) / "budgets.sqlite", per_customer={"bluebell": BLUEBELL_PER_DAY})
 
 
 def _for(run_id: str) -> dict:
@@ -98,8 +109,8 @@ def _slow_tools(rng: random.Random) -> None:
         sample.IMPL[name] = traced_tool(slow, name=name)
 
 
-def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = True) -> Path:
-    """realistic=False skips the simulated latency (for tests)."""
+def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = True, shared: SharedBudget | None = None) -> Path:
+    """realistic=False skips the simulated latency (for tests). `shared`, if given, is every run's shared budget."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
@@ -112,14 +123,14 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
     for i, order in enumerate((4471, 4472, 4471, 4472)):
         llm = Priced([Turn(tool_calls=[("lookup_order", {"order_id": order})], output_tokens=60 + 10 * i),
                       Turn(f"Order {order} is {sample.ORDERS[order]['status']}.", output_tokens=40)], latency=latency, seed=seed + i)
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id=f"ok-{i + 1}", **_for(f"ok-{i + 1}")):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30, shared=shared), run_id=f"ok-{i + 1}", **_for(f"ok-{i + 1}")):
             sample.run_agent(f"Where is order {order}? Reply to jane.doe@example.com", llm, model=OPUS)
 
     loop = Priced(lambda r: Turn(tool_calls=[("search", {"query": "refund policy for damaged items"})], output_tokens=90) if len(r.messages) > 2
                   else Turn("Let me check the policy.", tool_calls=[("lookup_order", {"order_id": 4471})], output_tokens=70),
                   latency=latency, seed=seed + 10)
     try:
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30, repeated_calls=4), run_id="loop", **_for("loop")):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30, repeated_calls=4, shared=shared), run_id="loop", **_for("loop")):
             sample.run_agent("Order 4471 arrived damaged. Can I get a refund?", loop, model=OPUS)
     except RunStopped:
         pass
@@ -131,7 +142,7 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
         return Turn(tool_calls=[("search", {"query": f"warranty terms, part {n['i']}: " + "clause text " * 3_000})], output_tokens=1_500)
 
     try:
-        budget = Budget(usd=0.60, steps=60, on_limit="downgrade", downgrade_to="anthropic:claude-haiku-5-5")
+        budget = Budget(usd=0.60, steps=60, on_limit="downgrade", downgrade_to="anthropic:claude-haiku-5-5", shared=shared)
         with tracer.run("support-agent", budget=budget, run_id="spend", **_for("spend")):
             sample.run_agent("Summarise every warranty clause that applies to order 4472.", Priced(spender, latency=latency, seed=seed + 20), model=OPUS, max_turns=200)
     except RunStopped:
@@ -140,7 +151,7 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
     return out
 
 
-def error_run(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
+def error_run(out: str | Path, seed: int = 7, realistic: bool = True, shared: SharedBudget | None = None) -> Path:
     """One run whose provider fails at the third model call, after the SDK's own retries."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -157,7 +168,7 @@ def error_run(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
 
     llm = Priced(flaky, latency=(0.2, 0.5) if realistic else None, seed=seed + 30)
     try:
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id="overloaded", **_for("overloaded")):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30, shared=shared), run_id="overloaded", **_for("overloaded")):
             sample.run_agent("Compare orders 4471 and 4472 and tell me which ships first.", llm, model=OPUS)
     except LLMError:
         pass
@@ -165,7 +176,7 @@ def error_run(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
     return out
 
 
-def live_run(directory: str | Path, seed: int = 7, realistic: bool = True) -> Path:
+def live_run(directory: str | Path, seed: int = 7, realistic: bool = True, shared: SharedBudget | None = None) -> Path:
     """A run that reads one more document every turn until the guard stops it at its dollar limit, written to
     a disk spool with no destination (which keeps every span). realistic=True takes about a minute."""
     directory = Path(directory)
@@ -183,12 +194,34 @@ def live_run(directory: str | Path, seed: int = 7, realistic: bool = True) -> Pa
 
     llm = Priced(reader, latency=(1.6, 3.2) if realistic else None, seed=seed + 40)
     try:
-        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=40), run_id="live", **_for("live")):
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=40, shared=shared), run_id="live", **_for("live")):
             sample.run_agent("Go through the whole warranty for order 4472 and list every exclusion.", llm, model=OPUS, max_turns=200)
     except RunStopped:
         pass
     tracer.shutdown()
     return directory
+
+
+def quota_run(out: str | Path, shared: SharedBudget, seed: int = 7, realistic: bool = True) -> Path:
+    """A run for bluebell that reads one article after another until bluebell's shared daily limit stops it."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False, resource=STAND_IN)
+    n = {"i": 0}
+
+    def reader(r):
+        n["i"] += 1
+        return Turn(tool_calls=[("search", {"query": f"care guide for cut flowers, chapter {n['i']}: " + "guide text " * 200})], output_tokens=250)
+
+    try:
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=40, shared=shared), run_id="quota", **_for("quota")):
+            sample.run_agent("Put together every care guide we have for a wedding order.", Priced(reader, latency=(0.1, 0.3) if realistic else None,
+                                                                                                   seed=seed + 60), model=OPUS, max_turns=200)
+    except RunStopped:
+        pass
+    tracer.shutdown()
+    return out
 
 
 # the history: (days ago, run id, customer, user, channel, orders looked up, articles searched)
@@ -222,15 +255,22 @@ def history(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
 
 
 def fill(runs: str | Path, seed: int = 7, realistic: bool = True, live: bool = False, on_written=None) -> list[Path]:
-    """Fill a runs folder with the demo: demo-history.jsonl, demo.jsonl, demo-error.jsonl and live/. With live=False
-    the live run is written at full speed; with live=True it takes about a minute, so a viewer can watch it."""
+    """Fill a runs folder with the demo: demo-history.jsonl, demo.jsonl, demo-error.jsonl, demo-quota.jsonl, live/ and
+    budgets.sqlite. With live=False the live run is written at full speed; with live=True it takes about a minute, so a
+    viewer can watch it."""
     runs = Path(runs)
+    runs.mkdir(parents=True, exist_ok=True)
+    for old in ("budgets.sqlite", "budgets.sqlite-journal", "budgets.sqlite.lock"):  # today's shared spend starts again with the demo
+        (runs / old).unlink(missing_ok=True)
+    shared = shared_budget(runs)
     written = []
-    for make in (lambda: history(runs / "demo-history.jsonl", seed, realistic), lambda: demo(runs / "demo.jsonl", seed, realistic),
-                 lambda: error_run(runs / "demo-error.jsonl", seed, realistic), lambda: live_run(runs / "live", seed, realistic and live)):
+    for make in (lambda: history(runs / "demo-history.jsonl", seed, realistic), lambda: demo(runs / "demo.jsonl", seed, realistic, shared),
+                 lambda: error_run(runs / "demo-error.jsonl", seed, realistic, shared), lambda: quota_run(runs / "demo-quota.jsonl", shared, seed, realistic),
+                 lambda: live_run(runs / "live", seed, realistic and live, shared)):
         written.append(make())
         if on_written is not None:
             on_written(written[-1])
+    shared.close()
     return written
 
 

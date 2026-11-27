@@ -36,9 +36,9 @@ def test_the_index_lists_every_run_newest_first(client, runs):
     page = client.get("/")
     assert page.status_code == 200 and "Runs · agent-tracer" in page.text and "calls no model" in page.text
     data = _embedded(page.text)
-    assert data["total"] == 17 and data["counts"] == {"completed": 13, "stopped": 3, "error": 1, "running": 0, "unfinished": 0}
+    assert data["total"] == 18 and data["counts"] == {"completed": 13, "stopped": 4, "error": 1, "running": 0, "unfinished": 0}
     assert data["runs"][0]["run_id"] == "live" and data["runs"][-1]["run_id"] == "d2-1"  # the history, two days back, is oldest
-    assert data["stand_in"] == 17 and data["where"] == str(runs) and data["files"] == 4
+    assert data["stand_in"] == 18 and data["where"] == str(runs) and data["files"] == 5
     loop = next(r for r in data["runs"] if r["run_id"] == "loop")
     assert (loop["status"], loop["stop"], loop["model_calls"], loop["budget_usd"]) == ("stopped", "loop: search ×4", 6, 1.0)
     for asset in ("static/runs.js", "static/runs.css", "static/tokens.css", "static/fonts.css", "static/fonts/B612-Regular.woff2"):
@@ -47,7 +47,7 @@ def test_the_index_lists_every_run_newest_first(client, runs):
 
 def test_the_index_filters_by_status_and_words(client):
     stopped = client.get("/api/runs", params={"status": "stopped"}).json()
-    assert [r["run_id"] for r in stopped["runs"]] == ["live", "spend", "loop"] and stopped["total"] == 17
+    assert [r["run_id"] for r in stopped["runs"]] == ["live", "quota", "spend", "loop"] and stopped["total"] == 18
     assert [r["run_id"] for r in client.get("/api/runs", params={"q": "haiku"}).json()["runs"]] == ["spend"]
     assert [r["run_id"] for r in client.get("/api/runs", params={"q": "LLMError opus"}).json()["runs"]] == ["overloaded"]
     bad = client.get("/api/runs", params={"status": "exploded"})
@@ -73,7 +73,7 @@ def test_a_missing_run_is_a_page_not_a_traceback(client):
 
 def test_health_says_what_is_read_and_that_no_model_is_called(client, runs):
     health = client.get("/healthz").json()
-    assert health["status"] == "ok" and health["runs"] == 17 and health["runs_dir"] == str(runs) and health["exists"]
+    assert health["status"] == "ok" and health["runs"] == 18 and health["runs_dir"] == str(runs) and health["exists"]
     assert health["model"].startswith("none")
 
 

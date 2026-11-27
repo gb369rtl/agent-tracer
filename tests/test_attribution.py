@@ -167,7 +167,7 @@ def test_the_demo_has_three_customers_over_three_days(demo_runs):
     folder.refresh()
     runs = summaries(folder)
     assert {r.customer for r in runs} == {"acme", "northwind", "bluebell"} and all(r.user for r in runs)
-    assert len({r.day for r in runs}) == 3 and len({r.user for r in runs}) == 5
+    assert len({r.day for r in runs}) == 3 and len({r.user for r in runs}) == 6
 
 
 def test_the_costs_command(demo_runs, capsys):
