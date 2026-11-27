@@ -154,7 +154,7 @@ def parse_response(raw: Any, model: str, started: float) -> Response:
         model=getattr(raw, "model_version", None) or model,
         latency_ms=elapsed_ms(started),
         request_id=getattr(raw, "response_id", None),
-        extra={"finish_reason": finish_name},
+        extra={"finish_reason": finish_name, "total_tokens": (getattr(um, "total_token_count", None) if um else None)},
     )
 
 

@@ -149,24 +149,29 @@ def test_a_failed_call_gives_its_reservation_back_and_an_unpriced_model_stops(tm
 def test_two_processes_share_one_customer_limit_without_crossing_it(tmp_path):
     db, limit = tmp_path / "b.sqlite", 0.30
     SharedBudget(db)._db()  # create the file first, so neither child races to create the tables
-    start = time.time() + 1.5
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HERE.parent / "src"), os.environ.get("PYTHONPATH", "")])}
-    procs = [subprocess.Popen([sys.executable, str(HERE / "shared_child.py"), str(db), "acme", str(limit), str(start)], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, env=env) for _ in range(2)]
+    go = tmp_path / "go"
+    ready = [tmp_path / f"ready-{i}" for i in range(2)]
+    procs = [subprocess.Popen([sys.executable, str(HERE / "shared_child.py"), str(db), "acme", str(limit), str(ready[i]), str(go)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) for i in range(2)]
+    deadline = time.time() + 60
+    while not all(r.exists() for r in ready) and time.time() < deadline and all(p.poll() is None for p in procs):
+        time.sleep(0.01)
+    go.touch()  # both have imported everything: start them together
     results = []
     for p in procs:
         out, err = p.communicate(timeout=120)
         assert p.returncode == 0, err
         results.append(json.loads(out))
     acme = ledger(db, "customer", "acme")
-    assert all(r["last_stop"] == "customer" for r in results)  # both were stopped by the shared limit, not by their own
     a, b = results
-    assert a["first_run_at"] < b["last_run_at"] and b["first_run_at"] < a["last_run_at"]  # their runs overlapped in time
+    assert a["started"] < b["ended"] and b["started"] < a["ended"]  # they ran at the same time
+    assert all(r["last_stop"] == "customer" for r in results)  # both were stopped by the shared limit, not by their own
     assert all(r["calls"] > 5 for r in results)  # and both got calls through: neither was starved by the other
     assert acme.held == 0 and acme.calls == sum(r["calls"] for r in results)
     assert acme.spent == pytest.approx(sum(r["spent"] for r in results), abs=1e-9)  # every call settled exactly once
     assert acme.spent <= limit  # never crossed, though two processes checked it at once
-    assert acme.spent > limit - 0.09  # and stopped at the limit: one worst-case Opus call ($0.08 of output) from it
+    assert acme.spent > limit - 2 * 0.09  # and stopped near it: at most one worst-case Opus call ($0.08) held by each
 
 
 def test_at_exposes_it_and_the_budgets_command(tmp_path, capsys):
@@ -196,7 +201,8 @@ def test_the_demo_shares_a_budget_and_the_costs_page_shows_its_limits(tmp_path):
     folder = Folder(tmp_path)
     folder.refresh()
     today = [r for r in summaries(folder) if not r.run_id.startswith("d")]  # the history is not under the shared budget
-    assert ledger(tmp_path / "budgets.sqlite", "all", "*").spent == pytest.approx(sum(r.cost for r in today))
+    # the ledger counts each run's cost, and tokens a provider did not itemise at the output price
+    assert ledger(tmp_path / "budgets.sqlite", "all", "*").spent == pytest.approx(sum(r.cost + r.unexplained_max for r in today))
     limits = TestClient(ui.create_app(tmp_path, interval=0)).get("/api/costs").json()["limits"]
     assert [(r["scope"], r["key"], r["limit_usd"]) for r in limits] == [("customer", "bluebell", 0.20), ("all", "*", None)]
     assert limits[0]["left"] == pytest.approx(0.20 - bluebell.spent)

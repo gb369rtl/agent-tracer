@@ -40,6 +40,8 @@ def _note(r: Step) -> str:
         return f"{r.guard_action} ({r.guard_limit}: {value})"
     if r.error:
         return f"✕ {r.error}"
+    if r.kind == "model" and r.unexplained_tokens:
+        return f"+{r.unexplained_tokens:,} tokens unexplained, not priced" + (f" (up to ${r.unexplained_max:.4f})" if r.unexplained_max else "")
     if r.kind == "model" and r.cache_read:
         return f"cache read {r.cache_read:,}"
     return ""
@@ -118,7 +120,8 @@ def runs_table(runs: list[RunSummary]) -> str:
         end = r.stop + (f" (moved to {r.downgraded_to})" if r.downgraded_to else "")
         rows.append([(r.run_id or r.trace_id[:16]) + ("*" if r.stand_in else ""), r.status, r.agent or "-",
                      " · ".join(x for x in (r.customer, r.user) if x) or "-", started,
-                     f"{r.duration_ms / 1000:,.1f} s", str(r.model_calls), f"{r.input_tokens:,}", f"{r.output_tokens:,}", _usd(r.cost),
+                     f"{r.duration_ms / 1000:,.1f} s", str(r.model_calls), f"{r.input_tokens:,}", f"{r.output_tokens:,}",
+                     ("≥" if r.unexplained_tokens and r.cost is not None else "") + _usd(r.cost),
                      "" if r.budget_usd is None else f"{r.budget_usd:.2f}", end])
     widths = [max(len(RUN_COLUMNS[i]), *(len(row[i]) for row in rows)) for i in range(len(RUN_COLUMNS))]
     right = {5, 6, 7, 8, 9, 10}
@@ -127,6 +130,8 @@ def runs_table(runs: list[RunSummary]) -> str:
         return "  ".join(c.rjust(widths[i]) if i in right else c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
 
     note = ["", "* recorded with a scripted stand-in model, not a real one"] if any(r.stand_in for r in runs) else []
+    if any(r.unexplained_tokens for r in runs):
+        note += ["≥ the provider counted tokens its usage fields do not explain; they are not priced, so the cost may be low"]
     return "\n".join([line(list(RUN_COLUMNS)), *(line(row) for row in rows), *note])
 
 

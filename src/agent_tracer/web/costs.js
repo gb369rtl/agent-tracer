@@ -33,7 +33,7 @@
     else {
       const days = data.days, span = days.length > 1 ? ` from ${days[0]} to ${days[days.length - 1]}` : ` on ${days[0]}`;
       const of = data.shown < data.total ? ` of ${data.total}` : "";
-      const atLeast = data.unknown_cost_runs ? "at least " : "";
+      const atLeast = data.groups.some((g) => !g.cost_known) ? "at least " : "";
       text = `${data.shown}${of} runs cost ${atLeast}${usd(data.cost)}${span} (UTC).`;
       const named_ = data.groups.filter((g) => g.key), top = named_[0];
       if (top && data.cost > 0) {
@@ -44,6 +44,8 @@
       const none = data.groups.find((g) => !g.key);
       if (none && by !== "day") text += ` ${plural(none.runs, "run")} name${none.runs === 1 ? "s" : ""} no ${by}.`;
       if (data.unknown_cost_runs) text += ` ${plural(data.unknown_cost_runs, "run")} used a model with no price; ${data.unknown_cost_runs === 1 ? "its" : "their"} cost is left out.`;
+      const hiddenTokens = data.groups.reduce((n, g) => n + g.unexplained_tokens, 0), upTo = data.groups.reduce((n, g) => n + g.unexplained_max, 0);
+      if (hiddenTokens) text += ` The providers counted ${int(hiddenTokens)} tokens their usage fields do not explain; they are not priced${upTo ? `, and at the output price would add up to ${usd(upTo)}` : ""}.`;
     }
     let html = esc(text);
     if (data.stand_in) html += ` <small>${data.stand_in === data.shown ? "All of them were" : `${data.stand_in} of them were`} recorded with the offline demo's stand-in model: priced as the model named, but no real model was called.</small>`;
@@ -62,7 +64,9 @@
 
   function row(g) {
     const filter = `${by}:${g.key}`, href = "./?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
-    const unknown = g.unknown_cost_runs ? ` <span class="of" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "";
+    const unknown = (g.unknown_cost_runs ? ` <span class="of" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "") +
+      (g.unexplained_tokens ? ` <span class="of" title="tokens in the providers' totals that no usage field explains; not priced` +
+        (g.unexplained_max ? `, up to ${usd(g.unexplained_max)} at the output price` : "") + `">+ ${int(g.unexplained_tokens)} unexplained tokens</span>` : "");
     return `<tr><td class="l c-key"><a href="${esc(href)}" class="${g.key ? "" : "none"}">${esc(named(g))}</a></td>` +
       `<td class="n c-runs">${g.runs}</td><td class="n c-stopped">${g.stopped || ""}</td><td class="n c-calls">${int(g.model_calls)}</td>` +
       `<td class="n c-in">${int(g.input_tokens)}</td><td class="n c-out">${int(g.output_tokens)}</td>` +
@@ -78,7 +82,7 @@
     const sum = (k) => gs.reduce((s, g) => s + g[k], 0);
     $(".costs tfoot").innerHTML = `<tr><th class="l" scope="row">total</th><td class="n">${sum("runs")}</td><td class="n">${sum("stopped") || ""}</td>` +
       `<td class="n">${int(sum("model_calls"))}</td><td class="n">${int(sum("input_tokens"))}</td><td class="n">${int(sum("output_tokens"))}</td>` +
-      `<td class="n c-money">${data.unknown_cost_runs ? "≥" : ""}${usd(data.cost)}</td><td class="l c-share"></td><td class="l c-sum"></td><td class="l c-others"></td></tr>`;
+      `<td class="n c-money">${gs.some((g) => !g.cost_known) ? "≥" : ""}${usd(data.cost)}</td><td class="l c-share"></td><td class="l c-sum"></td><td class="l c-others"></td></tr>`;
   }
 
   function empty() {

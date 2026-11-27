@@ -14,6 +14,10 @@ demo.jsonl holds four ordinary runs, then:
 - spend: each call pulls a long document into the context; at the dollar limit
   the guard moves the run to Haiku 5.5, and stops it when even that would cross
 demo-error.jsonl holds a run whose provider fails part-way through.
+demo-gemini.jsonl holds a run priced as Gemini 3 Flash preview whose provider
+totals hold 2,000 to 6,000 more tokens per call than its usage fields explain, as a
+Gemini user reported in March 2026: the viewer marks its cost as a lower bound and
+says by how much it could be low.
 demo-quota.jsonl holds a run for bluebell that the guard stops at bluebell's
 shared daily limit: today's runs all share budgets.sqlite, a SharedBudget that
 records what each customer, user and everything spends today, and limits bluebell
@@ -59,7 +63,9 @@ STAND_IN = {sc.STAND_IN: True}
 # who each run is for: three customers and their users (made up)
 FOR = {"ok-1": ("acme", "u-1042", "chat"), "ok-2": ("northwind", "u-2210", "email"), "ok-3": ("acme", "u-1077", "chat"),
        "ok-4": ("bluebell", "u-3301", "chat"), "loop": ("northwind", "u-2210", "email"), "spend": ("acme", "u-1042", "chat"),
-       "overloaded": ("bluebell", "u-3301", "email"), "live": ("northwind", "u-2215", "chat"), "quota": ("bluebell", "u-3302", "chat")}
+       "overloaded": ("bluebell", "u-3301", "email"), "live": ("northwind", "u-2215", "chat"), "quota": ("bluebell", "u-3302", "chat"),
+       "hidden": ("northwind", "u-2210", "chat")}
+GEMINI = "gemini:gemini-3-flash-preview"
 BLUEBELL_PER_DAY = 0.20  # the demo's one shared limit: bluebell's dollars a day, across every run
 
 
@@ -202,6 +208,22 @@ def live_run(directory: str | Path, seed: int = 7, realistic: bool = True, share
     return directory
 
 
+def hidden_run(out: str | Path, shared: SharedBudget | None = None, seed: int = 7, realistic: bool = True) -> Path:
+    """A run on a Gemini stand-in whose provider totals exceed what its usage fields explain."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False, resource=STAND_IN)
+    llm = Priced([Turn(tool_calls=[("lookup_order", {"order_id": 4472})], output_tokens=70),
+                  Turn(tool_calls=[("search", {"query": "late delivery compensation"})], output_tokens=90),
+                  Turn("Order 4472 has shipped; a late delivery earns a 10% credit.", output_tokens=60)],
+                 latency=(0.3, 0.7) if realistic else None, seed=seed + 70, hidden=(2_000, 6_000))
+    with tracer.run("support-agent", budget=Budget(usd=0.25, steps=10, shared=shared), run_id="hidden", **_for("hidden")):
+        sample.run_agent("Where is order 4472, and is there anything for the delay?", llm, model=GEMINI)
+    tracer.shutdown()
+    return out
+
+
 def quota_run(out: str | Path, shared: SharedBudget, seed: int = 7, realistic: bool = True) -> Path:
     """A run for bluebell that reads one article after another until bluebell's shared daily limit stops it."""
     out = Path(out)
@@ -255,7 +277,7 @@ def history(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
 
 
 def fill(runs: str | Path, seed: int = 7, realistic: bool = True, live: bool = False, on_written=None) -> list[Path]:
-    """Fill a runs folder with the demo: demo-history.jsonl, demo.jsonl, demo-error.jsonl, demo-quota.jsonl, live/ and
+    """Fill a runs folder with the demo: demo-history.jsonl, demo.jsonl, demo-error.jsonl, demo-gemini.jsonl, demo-quota.jsonl, live/ and
     budgets.sqlite. With live=False the live run is written at full speed; with live=True it takes about a minute, so a
     viewer can watch it."""
     runs = Path(runs)
@@ -265,7 +287,8 @@ def fill(runs: str | Path, seed: int = 7, realistic: bool = True, live: bool = F
     shared = shared_budget(runs)
     written = []
     for make in (lambda: history(runs / "demo-history.jsonl", seed, realistic), lambda: demo(runs / "demo.jsonl", seed, realistic, shared),
-                 lambda: error_run(runs / "demo-error.jsonl", seed, realistic, shared), lambda: quota_run(runs / "demo-quota.jsonl", shared, seed, realistic),
+                 lambda: error_run(runs / "demo-error.jsonl", seed, realistic, shared), lambda: hidden_run(runs / "demo-gemini.jsonl", shared, seed, realistic),
+                 lambda: quota_run(runs / "demo-quota.jsonl", shared, seed, realistic),
                  lambda: live_run(runs / "live", seed, realistic and live, shared)):
         written.append(make())
         if on_written is not None:

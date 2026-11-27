@@ -161,7 +161,7 @@ def parse_response(raw: Any, provider: str, model: str, started: float) -> Respo
         model=getattr(raw, "model", None) or model,
         latency_ms=elapsed_ms(started),
         request_id=getattr(raw, "id", None),
-        extra={"finish_reason": choice.finish_reason, "refusal": refusal},
+        extra={"finish_reason": choice.finish_reason, "refusal": refusal, "total_tokens": _field(u, "total_tokens", None)},
     )
 
 

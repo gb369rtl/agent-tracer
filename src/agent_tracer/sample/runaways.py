@@ -27,11 +27,12 @@ class Priced(ScriptedLLM):
     """A scripted model reported as a real priced model, so the price table applies."""
 
     def __init__(self, script, provider: str = "anthropic", model: str = "claude-opus-5-5", count_input: bool = True,
-                 latency: tuple[float, float] | None = None, seed: int = 7):
+                 latency: tuple[float, float] | None = None, seed: int = 7, hidden: tuple[int, int] | None = None):
         super().__init__(script, model=model)
         self.reported_provider = provider
         self.count_input = count_input
         self.latency = latency  # seconds, (shortest, longest): the demo's calls take time like real ones
+        self.hidden = hidden  # tokens, (fewest, most): a provider total this much larger than its parts, as Gemini users reported
         self.rng = random.Random(seed)
 
     accepts_model = True  # the sample agent passes the model it was asked for, so a downgrade shows in the reply
@@ -44,7 +45,11 @@ class Priced(ScriptedLLM):
         if self.count_input:
             usage = dataclasses.replace(usage, input_tokens=sent_tokens(kwargs.get("system", ""), kwargs.get("messages"), kwargs.get("tools")))
         provider, _, name = (model or f"{self.reported_provider}:{self.model}").rpartition(":")
-        return dataclasses.replace(resp, provider=provider or self.reported_provider, model=name, usage=usage)
+        extra = resp.extra
+        if self.hidden:  # the provider's total counts tokens none of its usage fields explain
+            parts = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens + usage.output_tokens
+            extra = {**resp.extra, "total_tokens": parts + self.rng.randint(*self.hidden)}
+        return dataclasses.replace(resp, provider=provider or self.reported_provider, model=name, usage=usage, extra=extra)
 
 
 def _counter():
