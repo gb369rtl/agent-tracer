@@ -56,14 +56,15 @@ PROVIDER_VALUES = {"anthropic": "anthropic", "openai": "openai", "gemini": "gcp.
 
 # this library's own namespace
 RUN_ID = "agent_tracer.run.id"
+RUN_AGENT = "agent_tracer.run.agent"  # on model calls too, so a run still being written can be named and drawn against its budget
 COST_USD = "agent_tracer.cost.usd"
 COST_KNOWN = "agent_tracer.cost.known"
 COST_SOURCE = "agent_tracer.cost.source"  # price_table | provider_reported | unknown
 RUN_COST_USD = "agent_tracer.run.cost.usd"
 RUN_STEPS = "agent_tracer.run.steps"
 RUN_END_REASON = "agent_tracer.run.end_reason"
-BUDGET_USD = "agent_tracer.budget.usd"
-BUDGET_STEPS = "agent_tracer.budget.steps"
+BUDGET_USD = "agent_tracer.budget.usd"  # on the run and on each model call
+BUDGET_STEPS = "agent_tracer.budget.steps"  # on the run and on each model call
 GUARD_LIMIT = "agent_tracer.guard.limit"
 GUARD_ACTION = "agent_tracer.guard.action"
 GUARD_VALUE = "agent_tracer.guard.value"

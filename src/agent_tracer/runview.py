@@ -174,13 +174,15 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         status = "completed"
     downgrade = next((g for g in guards if str(g.attrs.get(sc.GUARD_ACTION, "")).startswith("downgrade to ")), None)
     run_id = ra.get(sc.RUN_ID) or next((s.attrs[sc.RUN_ID] for s in spans if s.attrs.get(sc.RUN_ID)), "")
+    first = calls[0].attrs if calls else {}  # until the run's own span arrives, its model calls carry its agent and budget
     summary = RunSummary(
-        trace_id=spans[0].trace_id, run_id=str(run_id), agent=str(ra.get(sc.AGENT_NAME, "")), service=service, status=status,
+        trace_id=spans[0].trace_id, run_id=str(run_id), agent=str(ra.get(sc.AGENT_NAME) or first.get(sc.RUN_AGENT, "")), service=service, status=status,
         end_reason=reason or ("error" if status == "error" else "completed"), stop="", start_ns=start, last_ns=last,
         duration_ms=(last - start) / 1e6, spans=len(spans), model_calls=int(ra.get(sc.RUN_STEPS, len(calls))), tool_calls=len(tools),
         input_tokens=int(ra.get(sc.INPUT_TOKENS, sum(s.attrs.get(sc.INPUT_TOKENS, 0) for s in calls))),
         output_tokens=int(ra.get(sc.OUTPUT_TOKENS, sum(s.attrs.get(sc.OUTPUT_TOKENS, 0) for s in calls))),
-        cost=cost, budget_usd=ra.get(sc.BUDGET_USD), budget_steps=ra.get(sc.BUDGET_STEPS), models=models,
+        cost=cost, budget_usd=ra.get(sc.BUDGET_USD, first.get(sc.BUDGET_USD)), budget_steps=ra.get(sc.BUDGET_STEPS, first.get(sc.BUDGET_STEPS)),
+        models=models,
         downgraded_to=_plain(str(downgrade.attrs[sc.GUARD_ACTION]).removeprefix("downgrade to ")) if downgrade else "",
         stand_in=bool((resource or {}).get(sc.STAND_IN)) or any(s.attrs.get(sc.PROVIDER) == "scripted" for s in calls),
     )
@@ -261,16 +263,21 @@ def build(path: str | Path, run: str | None = None) -> RunView:
     return view_of(folder, run, where=str(path))
 
 
-def view_of(folder: Folder, run: str | None = None, *, where: str = "", now_ns: int | None = None,
+def view_of(folder: Folder, run: str | None = None, *, trace: str | None = None, where: str = "", now_ns: int | None = None,
             stale_after: float = STALE_AFTER) -> RunView:
-    """One run of an already-read folder: the one whose run id or trace id starts with `run`, or the last one."""
+    """One run of an already-read folder: the one with this exact `trace` id, else the one whose run id or trace id
+    starts with `run`, else the last one."""
     with folder.lock:
         traces = folder.traces()
         runs = summaries(folder, now_ns=now_ns, stale_after=stale_after)
         where = where or str(folder.path)
         if not runs:
             raise RunNotFound(f"no spans in {where}")
-        if run:
+        if trace is not None:
+            chosen = next((r for r in runs if r.trace_id == trace), None)
+            if chosen is None:
+                raise RunNotFound(f"no run with trace id {trace[:32]!r} in {where}")
+        elif run:
             match = [r for r in runs if r.run_id.startswith(run) or r.trace_id.startswith(run)]
             if not match:
                 raise RunNotFound(f"no run {run!r} in {where}")
@@ -324,7 +331,7 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
         trace_id=chosen.trace_id, run_id=chosen.run_id, agent=chosen.agent or "agent", service=chosen.service,
         finished=root is not None, end_reason=ra.get(sc.RUN_END_REASON, "running or interrupted"),
         duration_ms=(t_end - t0) / 1e6, cost=ra.get(sc.RUN_COST_USD, total if known else None) if root else (total if known else None),
-        cost_known=bool(ra.get(sc.COST_KNOWN, known)), budget_usd=ra.get(sc.BUDGET_USD), budget_steps=ra.get(sc.BUDGET_STEPS),
+        cost_known=bool(ra.get(sc.COST_KNOWN, known)), budget_usd=chosen.budget_usd, budget_steps=chosen.budget_steps,
         steps=ra.get(sc.RUN_STEPS, step), models=models, rows=rows, repeats=find_repeats(rows), verdict="", started_ns=t0,
         status=chosen.status, stop=chosen.stop, stand_in=chosen.stand_in,
     )
@@ -334,7 +341,7 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
     if len(same_agent) >= 3 and view.cost:
         median = statistics.median(same_agent)
         if median > 0:
-            view.compared = f"{view.cost / median:.1f}x the median of this agent's other {len(same_agent)} runs in the file."
+            view.compared = f"{view.cost / median:.1f}x the median of this agent's other {len(same_agent)} runs."
     return view
 
 

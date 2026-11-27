@@ -1,23 +1,9 @@
-/* Chart Recorder: a strip-chart recorder on millimetre paper.
+/* Chart Recorder: a strip-chart recorder on millimetre paper (the tokens are in tokens.css).
    Colour carries one meaning only: money against the limit (the vermilion pen).
    Everything else is graphite, and shape tells model calls (filled) from tool calls (outlined). */
-:root {
-  --paper: #FFFFFF; --panel: #F5F6F7;
-  --grid-minor: #FAE1D0; --grid-major: #F0B48C;
-  --ink: #1C1F23; --ink-2: #555C64;
-  --bar-model: #3A4048; --bar-tool: #1C1F23;
-  --cost: #B93A0B; --cost-tint: #FBE3D6;
-  --warn: #94530A; --bar-tint: #E9EBEE; --focus: #1C1F23;
-  --row: 24px; --names: 240px; --drawer: 32vh;
-  --sans: "B612", "Segoe UI", system-ui, sans-serif;
-  --mono: "B612 Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
-}
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { height: 100%; }
 body { background: var(--paper); color: var(--ink); font: 13px/1.4 var(--sans); display: grid; grid-template-rows: auto auto 1fr auto; }
 body.drawer-closed { --drawer: 0px; }
-.num, td.n, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* the run line: one line, no big numbers */
 .runline { display: flex; flex-wrap: wrap; gap: 0 18px; align-items: baseline; padding: 10px 16px 4px; border-bottom: 1px solid var(--bar-tint); }
@@ -97,10 +83,25 @@ body.drawer-closed .drawer { display: none; }
 .keys kbd { font: 11px var(--mono); border: 1px solid var(--ink-2); padding: 0 4px; }
 
 @media (max-width: 900px) {
-  .desk { grid-template-columns: 1fr; grid-template-rows: 55vh auto; }
-  .drawer { grid-template-columns: 1fr; }
-  :root { --names: 150px; }
+  html, body { height: auto; }
+  body { display: block; }
+  :root { --names: 132px; }
+  .desk { display: block; }
+  .strip { max-height: 60vh; border-right: 0; border-bottom: 1px solid var(--bar-tint); }
+  .ledger { max-height: 60vh; }
+  .drawer { height: auto; grid-template-columns: 1fr; }
+  .runline .spark { margin-left: 0; }
+  .keys { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   svg.track, .scale svg { transition: width 120ms ease-out; }
 }
+
+/* inside the viewer: the way back to the index, and the stand-in mark */
+.runline .back { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--ink-2); }
+.runline .back:hover { border-bottom-color: var(--ink); }
+.runline .status.error { border-style: double; border-width: 3px; padding: 0 5px; }
+.runline .status.running { background: var(--ink); color: var(--paper); }
+.runline .status.unfinished { border-style: dashed; color: var(--ink-2); border-color: var(--ink-2); }
+.standin { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); border: 1px dashed var(--ink-2); padding: 0 5px; }
+.verdict .problem { color: var(--warn); }

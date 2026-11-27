@@ -246,5 +246,10 @@ class Folder:
                 out.setdefault(s.trace_id, []).append(s)
             return out
 
+    def file_of(self, trace_id: str) -> Path | None:
+        """The first file (in name order) that holds spans of this trace."""
+        with self._lock:
+            return next((p for p, f in sorted(self._files.items()) if trace_id in f.resources), None)
+
     def service(self, trace_id: str) -> str:
         return str(self.resources.get(trace_id, {}).get("service.name", ""))
