@@ -1,0 +1,37 @@
+# docker compose up --build
+#   the viewer on http://127.0.0.1:8040 over a volume that the demo service fills with runs recorded with
+#   the stand-in model (no key, no network). The demo's last run is written live, over about a minute.
+# Your own runs instead: docker run --rm -p 127.0.0.1:8040:8040 -v "$PWD/runs:/data/runs:ro" agent-tracer:dev
+name: agent-tracer
+
+services:
+  demo:
+    build: .
+    image: agent-tracer:dev
+    command: ["agent-tracer", "demo", "--runs", "/data/runs", "--live"]
+    volumes:
+      - runs:/data/runs
+    environment:
+      # used only by `docker compose run --rm demo agent-tracer demo --model anthropic:claude-haiku-5-5`
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    healthcheck:
+      disable: true  # the demo records runs and exits; it serves nothing
+    restart: "no"
+
+  ui:
+    build: .
+    image: agent-tracer:dev
+    depends_on:
+      demo:
+        condition: service_started  # the index fills in as the demo writes
+    ports:
+      - "127.0.0.1:${AGENT_TRACER_PORT:-8040}:8040"  # localhost only: the viewer has no login
+    volumes:
+      - runs:/data/runs:ro
+    restart: unless-stopped
+
+volumes:
+  runs:
