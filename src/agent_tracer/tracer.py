@@ -121,6 +121,8 @@ class Tracer:
         attached; see agent_tracer.masking.
     exporter / processor: where finished spans go. A SpanProcessor (such as
         agent_tracer.spool.DiskSpool) is used as given; an exporter is batched.
+    resource: more resource attributes for every span, beside service.name
+        (for example {"deployment.environment.name": "staging"}).
     """
 
     def __init__(
@@ -134,12 +136,13 @@ class Tracer:
         keep_in_memory: bool = True,
         batch: bool = True,
         price_table: str | None = None,
+        resource: dict[str, Any] | None = None,
     ):
         capture = "span_only" if capture is True else "no_content" if capture is False else capture
         if capture not in CAPTURE_MODES:
             raise ValueError(f"capture is one of {CAPTURE_MODES}")
         self.capture = capture
-        self.provider = TracerProvider(resource=Resource.create({"service.name": service}))
+        self.provider = TracerProvider(resource=Resource.create({**(resource or {}), "service.name": service}))
         self.memory = InMemorySpanExporter() if keep_in_memory else None
         if self.memory is not None:
             self.provider.add_span_processor(SimpleSpanProcessor(self.memory))
