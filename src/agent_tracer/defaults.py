@@ -20,6 +20,8 @@ The first `at.run` builds the tracer, unless `at.configure(...)` did already:
   AGENT_TRACER_CAPTURE=1 (or a capture mode), and then through the `redact` masker
   unless another is given.
 - The service name is $OTEL_SERVICE_NAME, else "agent".
+- With AGENT_TRACER_PREVIOUS_NAMES=1, GenAI attributes the conventions renamed or
+  removed are also written under their previous names (gen_ai.system, ...).
 
 Build a `Tracer` yourself for anything else; the decorators work with any tracer.
 """
@@ -49,12 +51,13 @@ def _capture_from_env() -> bool | str:
 
 
 def configure(*, service: str | None = None, runs: str | Path | None | bool = True, export: Any = "env", capture: bool | str | None = None,
-              masker: Callable[[Any], Any] | None = None, resource: dict[str, Any] | None = None) -> Tracer:
+              masker: Callable[[Any], Any] | None = None, resource: dict[str, Any] | None = None, previous_names: bool | None = None) -> Tracer:
     """Build the process's tracer (replacing an earlier one) and return it.
 
     runs: the folder for run files; True means $AGENT_TRACER_RUNS, else ./runs; False or None writes none.
     export: a destination (export.langfuse(), export.otlp(), ...), None for none, or "env" for $AGENT_TRACER_EXPORT.
     capture: record content; None means $AGENT_TRACER_CAPTURE. masker: defaults to `redact` when capturing.
+    previous_names: also write renamed GenAI attributes under their previous names; None means $AGENT_TRACER_PREVIOUS_NAMES.
     """
     from . import export as exp
     from .masking import redact
@@ -73,8 +76,10 @@ def configure(*, service: str | None = None, runs: str | Path | None | bool = Tr
             stamp = time.strftime("%Y%m%d-%H%M%S")
             exporter = exp.JsonLinesExporter(folder / f"{_safe(service)}-{stamp}-{os.getpid()}.jsonl")
         processor = DiskSpool(folder / ".spool" if folder is not None else Path(".agent-tracer-spool"), destination) if destination else None
+        if previous_names is None:
+            previous_names = os.environ.get("AGENT_TRACER_PREVIOUS_NAMES", "").strip().lower() in ("1", "true", "yes", "on")
         _tracer = Tracer(service, exporter, processor=processor, capture=capture, masker=masker or (redact if capture else None),
-                         batch=False, keep_in_memory=False, resource=resource)
+                         batch=False, keep_in_memory=False, resource=resource, previous_names=previous_names)
         return _tracer
 
 
