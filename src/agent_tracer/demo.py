@@ -1,15 +1,22 @@
-"""An offline demo: a few runs of the sample support agent, written to a run file, with no key and no network.
+"""An offline demo: runs of the sample support agent, written to the runs folder, with no key and no network.
 
-    agent-tracer demo                      # writes runs/demo.jsonl
-    agent-tracer show runs/demo.jsonl --run loop
-    agent-tracer timeline runs/demo.jsonl --run spend -o runs/spend.html
+    agent-tracer demo                      # fills runs/ (or $AGENT_TRACER_RUNS)
+    agent-tracer demo --live               # and then records one more run slowly, to watch in the viewer
+    agent-tracer ui                        # the runs index and each run's timeline
 
-The model is scripted, but its calls take time and report usage the way a real
-one would, and cost comes from the real price table. Four ordinary runs, then:
+The model is a scripted stand-in, but its calls take time and report usage the
+way a real one would, and cost comes from the real price table. Every span is
+marked with the resource attribute agent_tracer.stand_in, so the viewer says so.
+
+demo.jsonl holds four ordinary runs, then:
 - loop: the agent searches the same thing over and over; the guard blocks it
   once, and stops the run when the agent tries again
 - spend: each call pulls a long document into the context; at the dollar limit
   the guard moves the run to Haiku 5.5, and stops it when even that would cross
+demo-error.jsonl holds a run whose provider fails part-way through.
+live/ is a disk spool (no destination, so it keeps every span) holding a run
+that reads one more document every turn until the guard stops it at its
+dollar limit; with --live it is written over about a minute.
 """
 
 from __future__ import annotations
@@ -20,14 +27,17 @@ import time
 from pathlib import Path
 
 from .export import JsonLinesExporter
+from . import semconv as sc
 from .guard import Budget, RunStopped
-from .llm import Turn
+from .llm import LLMError, Turn
 from .masking import redact
 from .sample import agent as sample
 from .sample.runaways import Priced
+from .spool import DiskSpool
 from .tracer import Tracer, traced_tool
 
 OPUS = "anthropic:claude-opus-5-5"
+STAND_IN = {sc.STAND_IN: True}
 
 
 def _slow_tools(rng: random.Random) -> None:
@@ -51,7 +61,7 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
     rng = random.Random(seed)
     if realistic:
         _slow_tools(rng)
-    tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False)
+    tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False, resource=STAND_IN)
     latency = (0.15, 0.45) if realistic else None
 
     for i, order in enumerate((4471, 4472, 4471, 4472)):
@@ -83,3 +93,67 @@ def demo(out: str | Path = "runs/demo.jsonl", seed: int = 7, realistic: bool = T
         pass
     tracer.shutdown()
     return out
+
+
+def error_run(out: str | Path, seed: int = 7, realistic: bool = True) -> Path:
+    """One run whose provider fails at the third model call, after the SDK's own retries."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False, resource=STAND_IN)
+    calls = {"n": 0}
+
+    def flaky(r):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise LLMError("the provider answered 529 (overloaded) after 2 retries")
+        order = 4471 if calls["n"] == 1 else 4472
+        return Turn(tool_calls=[("lookup_order", {"order_id": order})], output_tokens=70)
+
+    llm = Priced(flaky, latency=(0.2, 0.5) if realistic else None, seed=seed + 30)
+    try:
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=30), run_id="overloaded"):
+            sample.run_agent("Compare orders 4471 and 4472 and tell me which ships first.", llm, model=OPUS)
+    except LLMError:
+        pass
+    tracer.shutdown()
+    return out
+
+
+def live_run(directory: str | Path, seed: int = 7, realistic: bool = True) -> Path:
+    """A run that reads one more document every turn until the guard stops it at its dollar limit, written to
+    a disk spool with no destination (which keeps every span). realistic=True takes about a minute."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in [*directory.glob("spool-*.jsonl"), directory / "checkpoint.json"]:
+        old.unlink(missing_ok=True)
+    spool = DiskSpool(directory)
+    tracer = Tracer("support-desk", processor=spool, capture=True, masker=redact, resource=STAND_IN)
+    n = {"i": 0}
+
+    def reader(r):
+        n["i"] += 1
+        return Turn(f"Reading the warranty, part {n['i']}.",
+                    tool_calls=[("search", {"query": f"warranty terms, part {n['i']}: " + "clause text " * 150})], output_tokens=300)
+
+    llm = Priced(reader, latency=(1.6, 3.2) if realistic else None, seed=seed + 40)
+    try:
+        with tracer.run("support-agent", budget=Budget(usd=1.00, steps=40), run_id="live"):
+            sample.run_agent("Go through the whole warranty for order 4472 and list every exclusion.", llm, model=OPUS, max_turns=200)
+    except RunStopped:
+        pass
+    tracer.shutdown()
+    return directory
+
+
+def fill(runs: str | Path, seed: int = 7, realistic: bool = True, live: bool = False, on_written=None) -> list[Path]:
+    """Fill a runs folder with the demo: demo.jsonl, demo-error.jsonl and live/. With live=False the live run
+    is written at full speed; with live=True it takes about a minute, so a viewer can watch it."""
+    runs = Path(runs)
+    written = []
+    for make in (lambda: demo(runs / "demo.jsonl", seed, realistic), lambda: error_run(runs / "demo-error.jsonl", seed, realistic),
+                 lambda: live_run(runs / "live", seed, realistic and live)):
+        written.append(make())
+        if on_written is not None:
+            on_written(written[-1])
+    return written

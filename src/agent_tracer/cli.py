@@ -6,7 +6,7 @@
     agent-tracer serve RUNFILE [--port 8040]      the timeline page, updating while the run is written
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
-    agent-tracer demo [--out runs/demo.jsonl]     record a few runs of the sample agent, offline
+    agent-tracer demo [--runs DIR] [--live]       fill the runs folder with the sample agent's runs, offline
     agent-tracer measure overhead|runaways|lost-spans|all [--out results/]   the Stage 7 measurements
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
@@ -72,7 +72,8 @@ def header(view: RunView) -> str:
     steps = f" / {view.budget_steps}" if view.budget_steps is not None else ""
     status = view.end_reason.split(":")[0] if view.finished else "open"
     return (f"run {view.run_id or view.trace_id[:16]} · {view.agent} · {status} · {_usd(view.cost)}{budget} · "
-            f"{view.steps} model calls{steps} · {view.duration_ms / 1000:,.1f} s · {' → '.join(view.models) or 'no model calls'}")
+            f"{view.steps} model calls{steps} · {view.duration_ms / 1000:,.1f} s · {' → '.join(view.models) or 'no model calls'}"
+            + (" (stand-in model)" if view.stand_in else ""))
 
 
 def render(view: RunView, collapse: bool = True) -> str:
@@ -90,6 +91,17 @@ def render(view: RunView, collapse: bool = True) -> str:
     return "\n".join(parts)
 
 
+RUNS_ENV = "AGENT_TRACER_RUNS"
+DEFAULT_RUNS = "runs"
+
+
+def runs_folder(given: Path | None = None) -> Path:
+    """The runs folder: as given, else $AGENT_TRACER_RUNS, else ./runs."""
+    import os
+
+    return given if given is not None else Path(os.environ.get(RUNS_ENV) or DEFAULT_RUNS)
+
+
 RUN_COLUMNS = ("run", "status", "agent", "started", "took", "calls", "in", "out", "$", "limit", "end")
 
 
@@ -101,16 +113,17 @@ def runs_table(runs: list[RunSummary]) -> str:
     for r in runs:
         started = datetime.fromtimestamp(r.start_ns / 1e9).strftime("%Y-%m-%d %H:%M:%S")
         end = r.stop + (f" (moved to {r.downgraded_to})" if r.downgraded_to else "")
-        rows.append([r.run_id or r.trace_id[:16], r.status, r.agent or "-", started, f"{r.duration_ms / 1000:,.1f} s", str(r.model_calls),
-                     f"{r.input_tokens:,}", f"{r.output_tokens:,}", _usd(r.cost), "" if r.budget_usd is None else f"{r.budget_usd:.2f}",
-                     end + (" · stand-in model" if r.stand_in else "")])
+        rows.append([(r.run_id or r.trace_id[:16]) + ("*" if r.stand_in else ""), r.status, r.agent or "-", started,
+                     f"{r.duration_ms / 1000:,.1f} s", str(r.model_calls), f"{r.input_tokens:,}", f"{r.output_tokens:,}", _usd(r.cost),
+                     "" if r.budget_usd is None else f"{r.budget_usd:.2f}", end])
     widths = [max(len(RUN_COLUMNS[i]), *(len(row[i]) for row in rows)) for i in range(len(RUN_COLUMNS))]
     right = {4, 5, 6, 7, 8, 9}
 
     def line(cells: list[str]) -> str:
         return "  ".join(c.rjust(widths[i]) if i in right else c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
 
-    return "\n".join([line(list(RUN_COLUMNS)), *(line(row) for row in rows)])
+    note = ["", "* recorded with a scripted stand-in model, not a real one"] if any(r.stand_in for r in runs) else []
+    return "\n".join([line(list(RUN_COLUMNS)), *(line(row) for row in rows), *note])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -123,8 +136,11 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--out", type=Path, default=Path("results"))
     m.add_argument("--calls", type=int, default=10_000, help="calls per overhead arm")
     m.add_argument("--repeats", type=int, default=5)
-    d = sub.add_parser("demo", help="record a few runs of the sample agent, offline, with no key")
-    d.add_argument("--out", type=Path, default=Path("runs/demo.jsonl"))
+    d = sub.add_parser("demo", help="fill the runs folder with runs of the sample agent, offline, with no key")
+    d.add_argument("--runs", type=Path, default=None, help=f"the runs folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
+    d.add_argument("--live", action="store_true", help="record the last run slowly (about a minute), to watch it in the viewer")
+    d.add_argument("--fast", action="store_true", help="no simulated latency")
+    d.add_argument("--out", type=Path, default=None, help="write only the six-run demo file, here")
     for name, help_text in (("runs", "list the runs in a run file"), ("show", "print a run's verdict and ledger"),
                             ("timeline", "write the timeline page"), ("serve", "serve the timeline page while the run is written"),
                             ("would-stop", "where a lower dollar limit would have stopped the run"),
@@ -149,10 +165,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "measure":
         return _measure(args)
     if args.command == "demo":
-        from .demo import demo
+        from . import demo
 
-        out = demo(args.out)
-        print(f"wrote {out}; try: agent-tracer show {out} --run loop")
+        if args.out is not None:
+            out = demo.demo(args.out, realistic=not args.fast)
+            print(f"wrote {out}; try: agent-tracer show {out} --run loop")
+            return 0
+        runs = runs_folder(args.runs)
+        print(f"recording the demo's runs into {runs}/ with a stand-in model (no key, no network)", flush=True)
+        if args.live:
+            print("the last run, live/, is written slowly: open the viewer now to watch it (agent-tracer ui)", flush=True)
+        demo.fill(runs, realistic=not args.fast, live=args.live,
+                  on_written=lambda p: print(f"  wrote {p.relative_to(runs) if p.is_relative_to(runs) else p}", flush=True))
+        print(f"done; see them with: agent-tracer ui --runs {runs}   or   agent-tracer runs {runs}")
         return 0
     folder = Folder(args.runfile)
     if not args.runfile.exists():
