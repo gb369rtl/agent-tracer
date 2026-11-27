@@ -23,6 +23,15 @@ Only the deterministic measurement was run again; overhead and lost spans depend
 
 **Runaway runs: the same as on 2026-11-20.** 10 of 10 runaways stopped within their limit, 9 of 11 healthy runs left alone (the same two, for the same reasons), and a median reservation of 33.15 times the call's cost. Every scenario was stopped by the same limit after the same number of model calls, at the same cost, as in the table in section 2; only the wall-clock seconds of two quick runs differed, by 0.01 s.
 
+## Checks on 2026-11-27, after the cost-attribution and shared-budget changes
+
+On the same Linux server (AMD EPYC 9J14, 8 logical CPUs, 31.3 GB RAM, Linux 7.0.0-1013-oracle, Python 3.15.2). No real model was called: the runs use the same scripted model, priced as Claude Opus 5.5 and Haiku 5.5 (and, in one case below, as Gemini 3 Flash preview). Overhead and lost spans were not re-run, because they depend on timing and the machine was shared; the shared budget adds two small SQLite transactions to every model call it guards, and that cost has not been measured.
+
+- **Runaway runs, again.** `uv run agent-tracer measure runaways` gave the same outcome for every scenario as the block above (10 of 10 runaways stopped within their limit, 9 of 11 healthy runs left alone, median reservation 33.15 times the call's cost); only wall-clock seconds differed. The guard changes (shared limits, counting unexplained tokens as spent, the token-limit pause no longer skipping the dollar check) did not move any of them.
+- **One customer's limit, shared by two processes.** Two processes ran runs for the same customer at the same moment against one $0.30 daily limit in one budgets file (the scenario in `tests/test_shared.py`, run once by hand). Both were stopped by the shared limit, after 80 and 37 model calls. The ledger held $0.219496 spent, exactly the sum of what the two processes recorded, over 117 calls, with nothing left held; it never crossed $0.30. It stopped $0.08 short because each refused call needed a worst-case reservation of about $0.08 (4,000 output tokens on Opus 5.5).
+- **Prices, three sources against each other.** The OpenAI and Gemini rows were read from the providers' own pages and OpenRouter's from its published model list, all on 2026-11-27. For the 21 models OpenRouter lists that the table also prices from the provider, 96 of 99 prices agree exactly; the 3 that differ are Gemini 3.8 Flash, which OpenRouter lists 10% above Google (input $0.825 against $0.75 per million tokens). That is why OpenRouter calls are priced from OpenRouter's own rows.
+- **Not yet:** cost against the provider's invoice (needs admin keys), and any of this against a real model.
+
 ## 1. Overhead per call
 
 **What the design asked for:** ten thousand traced calls against the same calls untraced, reported per call, with a target of well under a millisecond.
