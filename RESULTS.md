@@ -92,7 +92,7 @@ Tool calls with spans, guard and spool: 38 µs median, 65 µs p99.
 
 ## 2. Runaway runs
 
-**What the design asked for:** ten scripted failures, each stopped within one call of its limit. Following the design review, the target was tightened to *no spend past the limit at all*, and ten healthy runs were added that must not be stopped.
+**What the design asked for:** ten scripted failures, each stopped within one call of its limit. Following the design review, the target was tightened to *no spend past the limit at all*, and eleven healthy runs were added that must not be stopped.
 
 **Method.** Each scenario ran the sample support agent under a budget of $2.00, 30 model calls, 400,000 tokens and 60 seconds unless the row says otherwise, with `repeated_calls` at its default of 4 and `on_limit="stop"`. The scripted model reports input tokens from the size of what it is actually sent (four characters per token), so the guard's estimate is tested against honest numbers. "Past the limit" is the run's total minus the limit for the limit that stopped it; negative means the run stopped short of it.
 

@@ -1,4 +1,4 @@
-"""Ten scripted runaway agents and ten healthy ones, each run under a budget.
+"""Ten scripted runaway agents and eleven healthy ones, each run under a budget.
 
 A runaway passes if the guard stops it within its limit: no dollars, tokens or
 steps past the limit, no more identical calls than the loop limit allows, and for
