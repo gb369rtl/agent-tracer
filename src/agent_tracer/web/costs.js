@@ -1,9 +1,12 @@
 // The costs page: the runs that pass the filters, added up per customer, user or day (UTC), read again every two seconds.
 // The first breakdown arrives inside the page (window.COSTS); later ones come from api/costs with the same filters.
+// In a static replay (window.REPLAY, from agent_tracer.replay) each grouping and status is a JSON file written beside
+// the page, nothing is read again, and the free-text search, which needs the viewer, is switched off.
 (() => {
   "use strict";
   const $ = (sel) => document.querySelector(sel);
   const STATUSES = window.STATUSES;
+  const R = window.REPLAY || null;
   const BY = ["customer", "user", "day"];
   const KEYS = { customer: "customer", user: "user", day: "day (UTC)" };
   const OTHERS = { customer: "users", user: "customers", day: "customers" };
@@ -49,6 +52,7 @@
     }
     let html = esc(text);
     if (data.stand_in) html += ` <small>${data.stand_in === data.shown ? "All of them were" : `${data.stand_in} of them were`} recorded with the offline demo's stand-in model: priced as the model named, but no real model was called.</small>`;
+    if (R && data.shown > data.stand_in) html += ` <small>${data.stand_in ? "The other " : ""}${data.shown - data.stand_in} ${esc(R.real_words)}.</small>`;
     if (problem) html += ` <small class="problem">${esc(problem)}</small>`;
     $(".verdict").innerHTML = html;
   }
@@ -63,7 +67,7 @@
   }
 
   function row(g) {
-    const filter = `${by}:${g.key}`, href = "./?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
+    const filter = `${by}:${g.key}`, href = (R ? R.runs : "./") + "?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
     const unknown = (g.unknown_cost_runs ? `<span class="of note" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "") +
       (g.unexplained_tokens ? `<span class="of note" title="tokens in the providers' totals that no usage field explains; not priced` +
         (g.unexplained_max ? `, up to ${usd(g.unexplained_max)} at the output price` : "") + `">+ ${int(g.unexplained_tokens)} tokens unexplained</span>` : "");
@@ -124,6 +128,10 @@
   }
 
   function source() {
+    if (R) {
+      $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · in the replay this is not live; <a href="${esc(R.quick_start)}">run it yourself</a>`;
+      return;
+    }
     $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · read ${esc(clock(lastOk))}`;
   }
 
@@ -144,7 +152,7 @@
   async function load() {
     const asked = params().toString();
     try {
-      const res = await fetch("api/costs?" + asked, { cache: "no-store" });
+      const res = await fetch(R ? `${R.costs}${by}-${status || "all"}.json` : "api/costs?" + asked, { cache: "no-store" });
       if (!res.ok) throw new Error(String(res.status));
       const next = await res.json();
       if (asked !== params().toString()) return;  // the filters changed while this was on its way
@@ -152,7 +160,8 @@
       data = next; lastOk = Date.now(); problem = "";
       if (changed) render(); else source();
     } catch (_) {
-      problem = `Lost contact with the viewer at ${clock(Date.now())}; trying again. The figures below are the last ones read.`;
+      problem = R ? "These figures could not be loaded; the ones below are the last shown."
+        : `Lost contact with the viewer at ${clock(Date.now())}; trying again. The figures below are the last ones read.`;
       summary();
     }
   }
@@ -172,6 +181,11 @@
   });
   const input = $("#q");
   input.value = query;
+  if (R) {
+    input.disabled = true;
+    input.placeholder = "in the replay this is not live";
+    input.title = "Search needs the viewer itself: run it yourself (see the line at the foot of the page)";
+  }
   input.addEventListener("input", () => { query = input.value.trim(); refilter(); });
   input.addEventListener("keydown", (e) => { if (e.key === "Escape") { input.value = ""; query = ""; refilter(); input.blur(); } });
   document.addEventListener("keydown", (e) => {
@@ -182,5 +196,12 @@
   });
 
   render();
-  setTimeout(poll, 2000);
+  if (!R) setTimeout(poll, 2000);
+  else {  // a replay opened on a link that names a grouping or status: load that one
+    const p = new URLSearchParams(location.search), b = p.get("by"), s = p.get("status");
+    if ((BY.includes(b) && b !== by) || (STATUSES.includes(s) && s !== status)) {
+      by = BY.includes(b) ? b : by; status = STATUSES.includes(s) ? s : status;
+      filters(); load();
+    }
+  }
 })();

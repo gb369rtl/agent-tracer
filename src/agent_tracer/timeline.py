@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import json
 from pathlib import Path
+from typing import Any
 
 from .runview import RunView, build
 
@@ -24,10 +25,10 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 {fonts}
-<style>{css}</style>
+<style>{css}</style>{head}
 </head>
 <body>
-<header class="runline" aria-label="run summary"></header>
+{band}<header class="runline" aria-label="run summary"></header>
 <p class="verdict" role="status"></p>
 <main class="desk">
   <section class="strip" aria-label="strip chart: steps on a time scale, with cumulative cost against the limit" tabindex="0">
@@ -60,10 +61,12 @@ GOOGLE_FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><lin
                 '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&family=B612+Mono&display=swap">')
 
 
-def page(view: RunView, *, live: bool = False, runfile: str = "run.jsonl", served: dict[str, str] | None = None) -> str:
+def page(view: RunView, *, live: bool = False, runfile: str = "run.jsonl", served: dict[str, Any] | None = None, head: str = "",
+         band: str = "") -> str:
     """The timeline page. `served` is set by the viewer: {"api": url of this run's JSON, "index": url of the runs
     index, "static": url of the stylesheets and fonts}. Without it the page stands alone (fonts from Google Fonts,
-    with system fallbacks)."""
+    with system fallbacks). A static replay (agent_tracer.replay) adds `head` (its stylesheet), `band` (the line
+    saying the run is recorded) and served["replay"]."""
     data = view.to_json().replace("</", "<\\/")  # the JSON cannot close the script element
     case = f"tg import-otel {runfile} --case {view.agent}-{(view.run_id or view.trace_id)[:8]} --cases cases/"
     fonts = f'<link rel="stylesheet" href="{html.escape(served["static"])}fonts.css">' if served else GOOGLE_FONTS
@@ -73,7 +76,7 @@ def page(view: RunView, *, live: bool = False, runfile: str = "run.jsonl", serve
         fonts=fonts,
         css=(WEB / "tokens.css").read_text(encoding="utf-8") + (WEB / "recorder.css").read_text(encoding="utf-8"),
         js=(WEB / "recorder.js").read_text(encoding="utf-8"),
-        data=data, live=json.dumps(live), case=html.escape(case), served=extra,
+        data=data, live=json.dumps(live), case=html.escape(case), served=extra, head=head, band=band,
     )
 
 

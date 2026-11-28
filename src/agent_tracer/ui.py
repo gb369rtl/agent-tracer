@@ -39,14 +39,14 @@ INDEX = """<!doctype html>
 <meta name="color-scheme" content="light">
 <title>Runs · agent-tracer</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="static/fonts.css">
-<link rel="stylesheet" href="static/tokens.css">
-<link rel="stylesheet" href="static/runs.css">
+<link rel="stylesheet" href="{static}fonts.css">
+<link rel="stylesheet" href="{static}tokens.css">
+<link rel="stylesheet" href="{static}runs.css">{head}
 </head>
 <body>
-<header class="runline" aria-label="viewer">
-  <span><b>agent-tracer</b> · runs in <code class="num where">{where}</code></span>
-  <nav class="pages" aria-label="pages"><a href="./" aria-current="page">runs</a><a href="costs">costs</a></nav>
+{band}<header class="runline" aria-label="viewer">
+  <span>{home} · runs in <code class="num where">{where}</code></span>
+  <nav class="pages" aria-label="pages">{about}<a href="{runs}" aria-current="page">runs</a><a href="{costs}">costs</a></nav>
   <span class="viewer-note">this viewer reads run files and calls no model</span>
 </header>
 <p class="verdict" role="status" aria-live="polite"></p>
@@ -70,8 +70,8 @@ INDEX = """<!doctype html>
   <span class="source num"></span>
   <span class="keys"><kbd>/</kbd> search <kbd>J</kbd><kbd>K</kbd> move <kbd>Enter</kbd> open <kbd>1</kbd>–<kbd>6</kbd> status</span>
 </footer>
-<script>window.INDEX = {data}; window.STATUSES = {statuses};</script>
-<script src="static/runs.js"></script>
+<script>window.INDEX = {data}; window.STATUSES = {statuses};{replay}</script>
+<script src="{static}runs.js"></script>
 </body>
 </html>
 """
@@ -84,14 +84,14 @@ COSTS = """<!doctype html>
 <meta name="color-scheme" content="light">
 <title>Costs · agent-tracer</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="static/fonts.css">
-<link rel="stylesheet" href="static/tokens.css">
-<link rel="stylesheet" href="static/runs.css">
+<link rel="stylesheet" href="{static}fonts.css">
+<link rel="stylesheet" href="{static}tokens.css">
+<link rel="stylesheet" href="{static}runs.css">{head}
 </head>
 <body>
-<header class="runline" aria-label="viewer">
-  <span><b>agent-tracer</b> · costs of the runs in <code class="num where">{where}</code></span>
-  <nav class="pages" aria-label="pages"><a href="./">runs</a><a href="costs" aria-current="page">costs</a></nav>
+{band}<header class="runline" aria-label="viewer">
+  <span>{home} · costs of the runs in <code class="num where">{where}</code></span>
+  <nav class="pages" aria-label="pages">{about}<a href="{runs}">runs</a><a href="{costs}" aria-current="page">costs</a></nav>
   <span class="viewer-note">this viewer reads run files and calls no model</span>
 </header>
 <p class="verdict" role="status" aria-live="polite"></p>
@@ -117,11 +117,16 @@ COSTS = """<!doctype html>
   <span class="source num"></span>
   <span class="keys">days are UTC · <kbd>/</kbd> search <kbd>C</kbd><kbd>U</kbd><kbd>D</kbd> customer, user, day</span>
 </footer>
-<script>window.COSTS = {data}; window.STATUSES = {statuses};</script>
-<script src="static/costs.js"></script>
+<script>window.COSTS = {data}; window.STATUSES = {statuses};{replay}</script>
+<script src="{static}costs.js"></script>
 </body>
 </html>
 """
+
+# What the viewer fills in around the two pages. A static replay (agent_tracer.replay) fills them otherwise:
+# links to .html files, a band saying the runs are recorded, and window.REPLAY for the scripts.
+SERVED_PAGE = {"static": "static/", "runs": "./", "costs": "costs", "home": "<b>agent-tracer</b>", "about": "", "head": "", "band": "",
+               "replay": ""}
 
 NOT_FOUND = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -176,9 +181,7 @@ class Viewer:
         """The shared budgets' current day (or month): every ledger with a limit, and the one for everything."""
         from .shared import read_ledgers
 
-        ledgers = read_ledgers(self.budgets)
-        latest = {len(r.period): r.period for r in sorted(ledgers, key=lambda r: r.period)}  # the newest day, and the newest month
-        return [{**asdict(r), "left": r.left} for r in ledgers if r.period in latest.values() and (r.limit_usd is not None or r.scope == "all")]
+        return current_limits(read_ledgers(self.budgets))
 
     def index(self, status: str | None = None, q: str | None = None) -> dict[str, Any]:
         self.refresh()
@@ -194,6 +197,12 @@ class Viewer:
         }
 
 
+def current_limits(ledgers: list) -> list[dict[str, Any]]:
+    """Of the shared budgets' ledgers, the newest day's (and month's) that have a limit, and the one for everything."""
+    latest = {len(r.period): r.period for r in sorted(ledgers, key=lambda r: r.period)}  # the newest day, and the newest month
+    return [{**asdict(r), "left": r.left} for r in ledgers if r.period in latest.values() and (r.limit_usd is not None or r.scope == "all")]
+
+
 def create_app(runs: str | Path, *, interval: float = 0.5, stale_after: float = STALE_AFTER, budgets: str | Path | None = None):
     from fastapi import FastAPI, HTTPException, Query
     from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -207,7 +216,7 @@ def create_app(runs: str | Path, *, interval: float = 0.5, stale_after: float = 
     @api.get("/", response_class=HTMLResponse)
     def index() -> str:
         data = json.dumps(viewer.index()).replace("</", "<\\/")
-        return INDEX.format(where=html.escape(str(viewer.folder.path)), data=data, statuses=json.dumps(STATUSES))
+        return INDEX.format(where=html.escape(str(viewer.folder.path)), data=data, statuses=json.dumps(STATUSES), **SERVED_PAGE)
 
     @api.get("/api/runs")
     def runs_json(status: str | None = Query(None, description=f"one of {', '.join(STATUSES)}"),
@@ -226,7 +235,7 @@ def create_app(runs: str | Path, *, interval: float = 0.5, stale_after: float = 
         by = by if by in ("customer", "user", "day") else "customer"
         status = status if status in STATUSES else None
         data = json.dumps(viewer.costs(by, status, q)).replace("</", "<\\/")
-        return COSTS.format(where=html.escape(str(viewer.folder.path)), data=data, statuses=json.dumps(STATUSES))
+        return COSTS.format(where=html.escape(str(viewer.folder.path)), data=data, statuses=json.dumps(STATUSES), **SERVED_PAGE)
 
     @api.get("/api/costs")
     def costs_json(by: str = Query("customer", description="customer, user or day (UTC)"),
