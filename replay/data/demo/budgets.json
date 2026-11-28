@@ -1,0 +1,92 @@
+[
+ {
+  "scope": "customer",
+  "key": "northwind",
+  "period": "2026-11-28",
+  "spent": 0.8445135,
+  "held": 0.0,
+  "calls": 30,
+  "limit_usd": null
+ },
+ {
+  "scope": "customer",
+  "key": "acme",
+  "period": "2026-11-28",
+  "spent": 0.5406875,
+  "held": 0.0,
+  "calls": 13,
+  "limit_usd": null
+ },
+ {
+  "scope": "customer",
+  "key": "bluebell",
+  "period": "2026-11-28",
+  "spent": 0.082924,
+  "held": 0.0,
+  "calls": 9,
+  "limit_usd": 0.2
+ },
+ {
+  "scope": "user",
+  "key": "u-2215",
+  "period": "2026-11-28",
+  "spent": 0.795948,
+  "held": 0.0,
+  "calls": 19,
+  "limit_usd": null
+ },
+ {
+  "scope": "user",
+  "key": "u-1042",
+  "period": "2026-11-28",
+  "spent": 0.5369714999999999,
+  "held": 0.0,
+  "calls": 11,
+  "limit_usd": null
+ },
+ {
+  "scope": "user",
+  "key": "u-3302",
+  "period": "2026-11-28",
+  "spent": 0.074872,
+  "held": 0.0,
+  "calls": 5,
+  "limit_usd": null
+ },
+ {
+  "scope": "user",
+  "key": "u-2210",
+  "period": "2026-11-28",
+  "spent": 0.04856550000000001,
+  "held": 0.0,
+  "calls": 11,
+  "limit_usd": null
+ },
+ {
+  "scope": "user",
+  "key": "u-3301",
+  "period": "2026-11-28",
+  "spent": 0.008052,
+  "held": 0.0,
+  "calls": 4,
+  "limit_usd": null
+ },
+ {
+  "scope": "user",
+  "key": "u-1077",
+  "period": "2026-11-28",
+  "spent": 0.003716,
+  "held": 0.0,
+  "calls": 2,
+  "limit_usd": null
+ },
+ {
+  "scope": "all",
+  "key": "*",
+  "period": "2026-11-28",
+  "spent": 1.4681250000000001,
+  "held": 0.0,
+  "calls": 52,
+  "limit_usd": null
+ }
+]
