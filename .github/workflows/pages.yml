@@ -1,0 +1,46 @@
+name: pages
+
+# The replay site (https://gb369rtl.github.io/agent-tracer/): the viewer's pages over the recorded runs in
+# replay/data, built by `agent-tracer replay` and served by GitHub Pages. No server, no key.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - name: Install (Python from .python-version, dependencies from uv.lock)
+        run: uv sync --frozen
+      - name: Check the replay (it builds, its links resolve, every page is labelled)
+        run: uv run --frozen pytest -q tests/test_replay.py
+      - name: Build the site
+        run: uv run --frozen agent-tracer replay --out _site
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
