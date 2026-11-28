@@ -9,6 +9,8 @@
 runs/
 spool/
 results/
+replay/
+_site/
 docs/
 tests/
 *.html

@@ -8,6 +8,7 @@
   const $ = (sel) => document.querySelector(sel);
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let run = window.RUN, scale = null, selected = 0, nowMs = null, problem = "";
+  const replay = window.SERVED && window.SERVED.replay;  // a static replay of a recorded run (agent_tracer.replay)
 
   const usd = (x) => x == null ? "?" : x >= 1 ? "$" + x.toFixed(2) : "$" + x.toFixed(4);
   const int = (x) => (x || 0).toLocaleString("en-US");
@@ -37,7 +38,8 @@
       `<span class="num">${v.steps} model calls${v.budget_steps != null ? " / " + v.budget_steps : ""}</span>` +
       `<span class="num">${ms(v.duration_ms)}</span>` +
       `<span>${esc(v.models.join(" → ") || "no model calls")}</span>` +
-      (v.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in model</span>` : "") +
+      (v.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in model</span>`
+        : replay ? `<span class="real" title="${esc(replay.real_title)}">real model</span>` : "") +
       `<span class="spark" title="Input tokens per model call; the shaded part was read from cache">input per call ${sparkline()}</span>`;
     $(".verdict").innerHTML = esc(v.verdict) + (v.compared ? ` <small>${esc(v.compared)}</small>` : "") +
       (v.stand_in ? ` <small>Recorded with the offline demo's stand-in model: it is priced as ${esc(v.models.join(" and ") || "the model named")}, but no real model was called.</small>` : "") +

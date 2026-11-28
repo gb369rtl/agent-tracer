@@ -1,9 +1,13 @@
 // The runs index: every run in the folder, newest first, read again every second or two.
 // The first list arrives inside the page (window.INDEX); later ones come from api/runs.
+// In a static replay (window.REPLAY, from agent_tracer.replay) nothing is read again: the list is the recorded one,
+// real-model runs come first under their own heading, and run pages are .html files.
 (() => {
   "use strict";
   const $ = (sel) => document.querySelector(sel);
   const STATUSES = window.STATUSES;
+  const R = window.REPLAY || null;
+  const runHref = (trace) => `run/${trace}${R ? ".html" : ""}`;
   const NAMES = { completed: "completed", stopped: "stopped by the guard", error: "ended with an error", running: "running", unfinished: "unfinished" };
   const params = new URLSearchParams(location.search);
   let data = window.INDEX, status = STATUSES.includes(params.get("status")) ? params.get("status") : "", query = params.get("q") || "";
@@ -26,7 +30,7 @@
   }
   function started(ns) {
     const d = new Date(ns / 1e6), today = new Date(nowMs());
-    if (d.toDateString() === today.toDateString()) return clock(d);
+    if (!R && d.toDateString() === today.toDateString()) return clock(d);  // a replay's "today" is not the reader's
     return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   const duration = (r) => r.status === "running" ? Math.max(r.duration_ms, nowMs() - r.start_ns / 1e6) : r.duration_ms;
@@ -72,6 +76,7 @@
     }
     let html = esc(text);
     if (data.stand_in) html += ` <small>${data.stand_in === total ? (total === 1 ? "It was" : "All of them were") : `${data.stand_in} of ${total} were`} recorded with the offline demo's stand-in model: priced as the model named, but no real model was called.</small>`;
+    if (R && total > data.stand_in) html += ` <small>${data.stand_in ? "The other " : ""}${total - data.stand_in}, listed first, ${esc(R.real_words)}.</small>`;
     if (problem) html += ` <small class="problem">${esc(problem)}</small>`;
     $(".verdict").innerHTML = html;
   }
@@ -86,12 +91,13 @@
   // ---- the ledger --------------------------------------------------------------
   function row(r) {
     const moved = r.downgraded_to ? ` <span class="moved">(moved to ${esc(r.downgraded_to)})</span>` : "";
-    const standin = r.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in</span>` : "";
+    const standin = r.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in</span>`
+      : R ? `<span class="real" title="${esc(R.real_title)}">real</span>` : "";
     const limit = r.budget_usd != null ? ` <span class="of">/ ${limitUsd(r.budget_usd)}</span>` : "";
     const iso = new Date(r.start_ns / 1e6).toISOString();
     return `<tr class="${esc(r.status)}${r.trace_id === selected ? " sel" : ""}" data-trace="${esc(r.trace_id)}">` +
       `<td class="l c-status"><span class="status ${esc(r.status)}">${esc(r.status)}</span></td>` +
-      `<td class="l c-run"><a href="run/${esc(r.trace_id)}">${esc(r.run_id || r.trace_id.slice(0, 16))}</a>${standin}</td>` +
+      `<td class="l c-run"><a href="${esc(runHref(r.trace_id))}">${esc(r.run_id || r.trace_id.slice(0, 16))}</a>${standin}</td>` +
       `<td class="l c-agent">${esc(r.agent || r.service || "-")}</td>` +
       `<td class="l c-for" title="${esc((r.tags || []).length ? "tags: " + r.tags.join(", ") : "")}">${esc(forWhom(r))}</td>` +
       `<td class="l c-model" title="${esc(r.models.join(" → "))}">${esc(r.models.join(" → "))}</td>` +
@@ -126,6 +132,10 @@
   }
 
   function source() {
+    if (R) {
+      $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · in the replay this is not live; <a href="${esc(R.quick_start)}">run it yourself</a>`;
+      return;
+    }
     const bad = Object.entries(data.unreadable || {});
     const warn = bad.length ? ` <span class="warn">· skipped ${bad.map(([f, n]) => `${plural(n, "unreadable line")} in ${esc(f)}`).join(", ")}</span>` : "";
     $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · read ${esc(clock(lastOk))}${warn}`;
@@ -135,9 +145,21 @@
     const list = shown();
     if (selected && !list.some((r) => r.trace_id === selected)) selected = null;
     const focused = document.activeElement?.closest?.("tr")?.dataset.trace;
-    $(".runs tbody").innerHTML = list.map(row).join("");
+    $(".runs tbody").innerHTML = R ? grouped(list) : list.map(row).join("");
     if (focused) document.querySelector(`tr[data-trace="${focused}"] a`)?.focus({ preventScroll: true });
     summary(); filters(); empty(list); source();
+  }
+
+  // a replay: the real-model runs, then the stand-in's, each under a heading
+  function grouped(list) {
+    let html = "", last = null;
+    for (const r of list) {
+      const kind = r.stand_in ? "stand_in" : "real";
+      if (kind !== last) html += `<tr class="group ${kind}"><th class="l" colspan="12">${esc(R.groups[kind])}</th></tr>`;
+      last = kind;
+      html += row(r);
+    }
+    return html;
   }
 
   // durations of running runs move with the clock, without a round trip
@@ -178,7 +200,7 @@
     history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
   }
   function move(step) {
-    const rows = [...document.querySelectorAll(".runs tbody tr")];
+    const rows = [...document.querySelectorAll(".runs tbody tr[data-trace]")];
     if (!rows.length) return;
     const at = rows.findIndex((tr) => tr.dataset.trace === selected);
     const next = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + step))];
@@ -192,17 +214,17 @@
     const button = e.target.closest(".statuses button");
     if (button) return setStatus(button.dataset.status);
     if (e.target.id === "clear") { query = ""; $("#q").value = ""; return setStatus(""); }
-    const tr = e.target.closest(".runs tbody tr");
+    const tr = e.target.closest(".runs tbody tr[data-trace]");
     if (tr && !e.target.closest("a")) {
       const link = tr.querySelector("a");
       if (e.metaKey || e.ctrlKey) window.open(link.href, "_blank"); else location.href = link.href;
     }
   });
   document.addEventListener("focusin", (e) => {
-    const tr = e.target.closest?.(".runs tbody tr");
+    const tr = e.target.closest?.(".runs tbody tr[data-trace]");
     if (!tr) return;
     selected = tr.dataset.trace;
-    document.querySelectorAll(".runs tbody tr").forEach((r) => r.classList.toggle("sel", r === tr));
+    document.querySelectorAll(".runs tbody tr[data-trace]").forEach((r) => r.classList.toggle("sel", r === tr));
   });
   const input = $("#q");
   input.value = query;
@@ -221,6 +243,8 @@
   });
 
   render();
-  setTimeout(poll, 1500);
-  setInterval(tickDurations, 1000);
+  if (!R) {
+    setTimeout(poll, 1500);
+    setInterval(tickDurations, 1000);
+  }
 })();
