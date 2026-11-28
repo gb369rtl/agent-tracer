@@ -1,0 +1,111 @@
+/* The static replay (agent_tracer.replay), in the Chart Recorder theme (tokens in tokens.css):
+   the band that says a page is recorded, the real-model mark, the group headings, and the about page.
+   The vermilion pen still means one thing only: money against a limit. */
+
+/* the band at the top of every page: recorded, replayed, not live */
+.replay-band { margin: 0; padding: 5px 16px; display: flex; flex-wrap: wrap; gap: 2px 16px; align-items: baseline;
+  background: var(--panel); border-bottom: 1px solid var(--grid-major); color: var(--ink); font: 12px/1.45 var(--sans); }
+.replay-band span { margin-right: auto; }
+.replay-band a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--ink-2); white-space: nowrap; }
+.replay-band a:hover { border-bottom-color: var(--ink); }
+/* the timeline page is a grid of rows: the band takes the first */
+body:has(> .replay-band) .desk { min-height: 0; }
+body:has(> .replay-band):not(.about) { grid-template-rows: auto auto auto 1fr auto; }
+@media (max-width: 900px) { body:has(> .replay-band):not(.about) { grid-template-rows: none; } }
+.runline .home { text-decoration: none; color: var(--ink); }
+.runline .home:hover b { border-bottom: 1px solid var(--ink); }
+
+/* a run recorded with a real model: the stand-in's dashed mark, drawn solid */
+span.real { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink); border: 1.5px solid var(--ink);
+  padding: 0 4px; margin-left: 8px; white-space: nowrap; }
+.runline span.real { font-size: 11px; margin-left: 0; padding: 0 5px; }
+
+/* the index's headings: real-model runs, then the stand-in's */
+.runs tbody tr.group, .runs tbody tr.group:hover { cursor: default; background: none; }
+.runs tr.group th { position: static; text-align: left; color: var(--ink); font-weight: 700; padding: 16px 8px 5px; border-bottom: 1px solid var(--grid-major); }
+.runs tr.group.real th { padding-top: 8px; }
+@media (max-width: 760px) {
+  .runs tbody tr.group { display: block; padding: 0; border: 0; }
+  .runs tr.group th { display: block; padding: 14px 12px 5px; white-space: normal; }
+  .runs td.c-run { white-space: normal; text-overflow: clip; }  /* a long run id pushes its mark to the next line, not out of sight */
+  .runs td.c-run span.real, .runs td.c-run .standin { display: inline-block; margin-top: 2px; }
+}
+
+/* ---- the about page ---------------------------------------------------------------- */
+body.about { font-size: 14px; }
+.about-sheet { flex: 1; width: 100%; padding: 0 16px 32px; }
+.about-sheet section > * { max-width: 1120px; }
+.about-sheet section { padding: 18px 0 6px; border-top: 1px solid var(--grid-major); }
+.about-sheet section:first-child { border-top: 0; }
+.about-sheet h1 { font-size: 22px; margin: 0 0 8px; letter-spacing: .01em; }
+.about-sheet h2 { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 8px; }
+.about-sheet p { margin: 8px 0; max-width: 92ch; line-height: 1.5; }
+.about-sheet a { color: var(--ink); text-decoration-color: var(--ink-2); text-underline-offset: 2px; }
+.about-sheet a:hover { text-decoration-color: var(--ink); }
+.about-sheet code { font: 13px var(--mono); }
+/* the first section sits on millimetre paper, as the strip chart does */
+.intro { margin: 0 -16px; padding: 20px 16px 16px !important; background-color: var(--paper);
+  background-image: linear-gradient(var(--grid-major) 1px, transparent 1px), linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
+    linear-gradient(var(--grid-minor) 1px, transparent 1px), linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px);
+  background-size: 50px 50px, 50px 50px, 10px 10px, 10px 10px; border-bottom: 1px solid var(--grid-major); }
+.intro p { background: var(--paper); padding: 8px 10px; margin: 0; border: 1px solid var(--bar-tint); max-width: 96ch; }
+.intro h1 { display: inline-block; background: var(--paper); padding: 0 8px; margin-left: -8px; }
+.about-sheet pre.code { margin: 8px 0; padding: 9px 12px; background: var(--panel); border: 1px solid var(--bar-tint); border-left: 3px solid var(--ink);
+  overflow-x: auto; width: fit-content; max-width: 100%; }
+pre.code code { font: 13px/1.55 var(--mono); white-space: pre; }
+
+/* the replays: a short ledger of runs, as the index draws them */
+table.replays { border-collapse: collapse; width: 100%; margin: 10px 0 4px; }
+.replays th { text-align: right; font-weight: 400; color: var(--ink-2); font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+  padding: 5px 8px; border-bottom: 1px solid var(--grid-major); white-space: nowrap; }
+.replays th.l, .replays td.l { text-align: left; }
+.replays td { padding: 6px 8px; text-align: right; vertical-align: baseline; border-bottom: 1px solid var(--panel); white-space: nowrap; }
+.replays tr.group th { color: var(--ink); font-weight: 700; padding-top: 14px; font-size: 11px; }
+.replays td.c-run a { font-family: var(--mono); font-weight: 700; text-decoration: none; border-bottom: 1px solid var(--ink-2); }
+.replays td.c-run a:hover { border-bottom-color: var(--ink); }
+.replays td.c-model { color: var(--ink-2); white-space: normal; min-width: 14ch; }
+.replays td.c-note { white-space: normal; width: 44%; min-width: 30ch; font-size: 13px; }
+.replays td.c-note .end { display: block; color: var(--ink-2); font-size: 12px; }
+.replays .of { color: var(--ink-2); }
+.replays td.n { font-variant-numeric: tabular-nums lining-nums; }
+ul.more { margin: 6px 0 0; padding-left: 18px; max-width: 96ch; line-height: 1.6; }
+
+/* measured: the figure, what it is, and when and where */
+table.figures { border-collapse: collapse; width: 100%; max-width: 1080px; margin: 4px 0; }
+.figures th { text-align: right; font-size: 15px; font-weight: 700; padding: 8px 14px 8px 0; white-space: nowrap; vertical-align: baseline;
+  border-bottom: 1px solid var(--panel); }
+.figures td { padding: 8px 14px 8px 0; vertical-align: baseline; border-bottom: 1px solid var(--panel); line-height: 1.45; }
+.figures td.when { color: var(--ink-2); font-size: 12px; width: 30%; }
+.about .foot { position: static; }
+
+@media (max-width: 760px) {
+  .replay-band { padding: 5px 12px; }
+  .about-sheet { padding: 0 12px 24px; }
+  .intro { margin: 0 -12px; padding: 16px 12px 12px !important; }
+  table.replays thead { display: none; }
+  table.replays, .replays tbody { display: block; }
+  .replays tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 10px; align-items: baseline; padding: 9px 0;
+    border-bottom: 1px solid var(--bar-tint); grid-template-areas: "status run money" "model model calls" "note note note"; }
+  .replays tbody tr.group { display: block; padding: 0; border: 0; }
+  .replays tr.group th { display: block; padding: 14px 0 5px; white-space: normal; }
+  .replays td { display: block; padding: 0; border: 0; white-space: nowrap; min-width: 0; }
+  .replays td.c-status { grid-area: status; } .replays td.c-run { grid-area: run; white-space: normal; }
+  .replays td.c-run span.real, .replays td.c-run .standin { display: inline-block; margin-top: 2px; }
+  .replays td.c-money { grid-area: money; } .replays td.c-money svg.pen { display: none; }
+  .replays td.c-model { grid-area: model; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  .replays td.c-calls { grid-area: calls; }
+  .replays td.c-note { grid-area: note; width: auto; min-width: 0; text-align: left; white-space: normal; }
+  table.figures, .figures tbody, .figures tr { display: block; }
+  .figures tr { padding: 8px 0; border-bottom: 1px solid var(--panel); }
+  .figures th, .figures td { display: block; text-align: left; padding: 0; border: 0; width: auto !important; }
+  .figures td.when { margin-top: 3px; }
+  pre.code code { font-size: 12px; }
+}
+
+/* the replay's index shows a date on every run, so on a laptop-width screen the date, who it was for and why it
+   ended may take two lines rather than push the ledger past the window */
+@media (min-width: 761px) and (max-width: 1499px) {
+  .runs td.c-started, .runs td.c-for { white-space: normal; }
+  .runs td.c-for { max-width: 12ch; }
+  .runs td.c-end { min-width: 15ch; }
+}

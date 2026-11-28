@@ -17,6 +17,9 @@ wheels/
 runs/
 spool/
 
+# The replay site, built by `agent-tracer replay` (the Pages workflow builds its own)
+_site/
+
 # Secrets never belong in the repo
 .env
 .env.*

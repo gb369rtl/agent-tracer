@@ -11,6 +11,8 @@
     agent-tracer demo [--runs DIR] [--live]       fill the runs folder with the sample agent's runs, offline
     agent-tracer demo --model anthropic:claude-haiku-5-5   one run against a real model (needs its key)
     agent-tracer measure overhead|runaways|lost-spans|all [--out results/]   the Stage 7 measurements
+    agent-tracer replay [--data replay/data] [--out _site]   the viewer's pages over recorded runs, as a static site
+    agent-tracer replay --record-demo             record the demo's runs for the replay again, on a fixed clock
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
 """
@@ -174,6 +176,11 @@ def main(argv: list[str] | None = None) -> int:
         u.add_argument("--runs", type=Path, default=None, help=f"the runs folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
         u.add_argument("--host", default="127.0.0.1", help="the address to listen on (default 127.0.0.1; there is no login)")
         u.add_argument("--port", type=int, default=8040)
+    rp = sub.add_parser("replay", help="build the viewer's pages over recorded runs as a static site (GitHub Pages)")
+    rp.add_argument("--data", type=Path, default=Path("replay/data"), help="the recordings: real/ and demo/ (default replay/data)")
+    rp.add_argument("--out", type=Path, default=Path("_site"), help="where to write the site (default _site)")
+    rp.add_argument("--record-demo", action="store_true",
+                    help="instead, record the offline demo into DATA/demo on a fixed clock (the same files every time)")
     c = sub.add_parser("costs", help="cost added up by customer, user or day (UTC), with run counts and tokens")
     c.add_argument("runfile", type=Path, nargs="?", default=None, help=f"a run file or folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
     c.add_argument("--by", choices=("customer", "user", "day"), default="customer")
@@ -228,6 +235,22 @@ def main(argv: list[str] | None = None) -> int:
         demo.fill(runs, realistic=not args.fast, live=args.live,
                   on_written=lambda p: print(f"  wrote {p.relative_to(runs) if p.is_relative_to(runs) else p}", flush=True))
         print(f"done; see them with: agent-tracer ui --runs {runs}   or   agent-tracer runs {runs}")
+        return 0
+    if args.command == "replay":
+        from . import replay
+
+        if args.record_demo:
+            written = replay.record_demo(args.data / "demo")
+            print(f"recorded the demo's runs (stand-in model, fixed clock from {replay.DEMO_CLOCK:%Y-%m-%d %H:%M} UTC) into {args.data / 'demo'}: "
+                  f"{len(written)} files")
+            return 0
+        try:
+            written = replay.build(args.data, args.out)
+        except (FileExistsError, ValueError) as exc:
+            print(f"agent-tracer: {exc}", file=sys.stderr)
+            return 1
+        pages = sum(p.suffix == ".html" for p in written)
+        print(f"wrote {pages} pages and {len(written) - pages} data files to {args.out}; preview: python -m http.server -d {args.out} 8041")
         return 0
     if args.command in ("ui", "serve"):
         from importlib.util import find_spec
