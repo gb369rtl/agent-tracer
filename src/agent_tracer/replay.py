@@ -74,7 +74,7 @@ DEMO_NOTES = {
 
 # The commit "Use it in your agent" installs, on github.com/gb369rtl/agent-tracer. It is not on PyPI (the name
 # agent-tracer there is another project's). tests/test_live.py checks the README pins the same one, and that it exists.
-PIN = "83bec06fbbf5625a3b3462704a6ea0fe8d29435e"
+PIN = "53bf80f76bb846f97e6f3d18771c52aa86ff97e4"
 INSTALL = f'pip install "agent-tracer @ git+{REPO}@{PIN}"'
 
 # "Use it in your agent", as the README has it; tests/test_replay.py holds the two equal, and tests/test_readme.py runs it
