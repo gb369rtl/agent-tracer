@@ -47,7 +47,7 @@ The full evidence, with every source, is in [docs/user-problems.md](docs/user-pr
 ## Use it in your agent
 
 ```sh
-pip install "agent-tracer @ git+https://github.com/gb369rtl/agent-tracer@79a5938e557920607f25f7e2bb2122df776f7458"
+pip install "agent-tracer @ git+https://github.com/gb369rtl/agent-tracer@83bec06fbbf5625a3b3462704a6ea0fe8d29435e"
 ```
 
 That installs it from this repository, pinned to a commit; it needs Python 3.15. Add `[ui]` after `agent-tracer` for the viewer on your own machine (`agent-tracer ui`). It is not on PyPI, and `pip install agent-tracer` would install a different project that has that name there.
