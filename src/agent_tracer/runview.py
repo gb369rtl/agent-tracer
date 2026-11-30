@@ -16,6 +16,7 @@ from typing import Any
 
 from . import semconv as sc
 from .runfiles import Folder, SpanData
+from .sums import add_up
 
 MODEL_OPS = (sc.OP_CHAT, sc.OP_GENERATE_CONTENT)
 SHARED_LIMITS = ("customer", "user", "day", "month")  # the guard's names for a shared budget's limits
@@ -202,7 +203,7 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         if not models or models[-1] != m:
             models.append(m)
     costs = [s.attrs.get(sc.COST_USD) for s in calls if not s.error]
-    cost = ra.get(sc.RUN_COST_USD) if root else (None if any(c is None for c in costs) else round(sum(costs), 8))
+    cost = ra.get(sc.RUN_COST_USD) if root else (None if any(c is None for c in costs) else round(add_up(costs), 8))
     start = root.start_ns if root else spans[0].start_ns
     last = root.end_ns if root else max(s.end_ns for s in spans)
     reason = ra.get(sc.RUN_END_REASON, "") if root else "running or interrupted"
@@ -231,7 +232,7 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         stand_in=bool((resource or {}).get(sc.STAND_IN)) or any(s.attrs.get(sc.PROVIDER) == "scripted" for s in calls),
         user=user, customer=customer, tags=tags, day=utc_day(start),
         unexplained_tokens=sum(int(s.attrs.get(sc.UNEXPLAINED_TOKENS, 0)) for s in calls),
-        unexplained_max=round(sum(float(s.attrs.get(sc.UNEXPLAINED_MAX_USD, 0.0)) for s in calls), 8),
+        unexplained_max=round(add_up(float(s.attrs.get(sc.UNEXPLAINED_MAX_USD, 0.0)) for s in calls), 8),
     )
     summary.stop = _stop_words(summary, spans, guards)
     return summary

@@ -26,6 +26,7 @@ from pathlib import Path
 from datetime import datetime
 
 from .runview import STATUSES, Folder, RunNotFound, RunSummary, RunView, Step, stop_point, summaries, view_of
+from .sums import add_up
 
 COLUMNS = ("step", "kind", "model/tool", "in", "out", "ms", "$", "Σ$", "note")
 
@@ -58,7 +59,7 @@ def ledger(view: RunView, collapse: bool = True) -> list[list[str]]:
             first, last = rep.rows[0], rep.rows[-1]
             folded.update(range(first, last + 1))
             same = {True: "same result", False: "different results", None: "results not captured"}[rep.same_result]
-            ms = sum(view.rows[i].ms for i in range(first, last + 1))
+            ms = add_up(view.rows[i].ms for i in range(first, last + 1))
             starts[first] = [str(rep.first_step), "loop", f"{rep.tool} ×{rep.count}", "", "", f"{ms:,.0f}", _usd(rep.cost),
                              _usd(view.rows[last].total), f"model calls {rep.first_step}–{rep.last_step}, same arguments, {same}"]
     out = []
