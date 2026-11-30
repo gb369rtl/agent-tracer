@@ -238,5 +238,10 @@ def test_the_readme_installs_the_commit_the_site_shows_and_it_exists():
     use = readme.split("## Use it in your agent", 1)[1].split("\n## ", 1)[0]
     assert replay.INSTALL in use and re.fullmatch(r"[0-9a-f]{40}", replay.PIN)
     assert "https://gb369rtl.github.io/agent-tracer/#try" in use
-    if (ROOT / ".git").exists():  # a checkout: the pinned commit is in its history (and so on GitHub, once pushed)
-        subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", replay.PIN + "^{commit}"], check=True)
+    if not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout, so the pinned commit cannot be looked up")
+    git = ["git", "-C", str(ROOT)]
+    if subprocess.run(git + ["rev-parse", "--is-shallow-repository"], capture_output=True, text=True).stdout.strip() == "true":
+        pytest.skip("a shallow clone holds too little history to look the pinned commit up (CI fetches it all)")
+    found = subprocess.run(git + ["cat-file", "-e", replay.PIN + "^{commit}"], capture_output=True)
+    assert found.returncode == 0, f"{replay.PIN} is not in this repository's history"  # so not on GitHub either

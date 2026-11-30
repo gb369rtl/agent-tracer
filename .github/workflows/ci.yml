@@ -14,6 +14,8 @@ jobs:
       AGENT_TRACER_BROWSER_TESTS: "1"  # the in-browser viewer's tests fail here, never skip, if Node or Chromium is missing
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the whole history, so a test can check the commit the README installs is in it
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
