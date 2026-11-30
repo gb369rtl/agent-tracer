@@ -6,6 +6,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import re
 import os
 import shutil
 import subprocess
@@ -228,3 +229,14 @@ def test_a_line_is_read_or_refused_as_the_python_reader_does(line, ok):
     script = "const t = require(process.argv[1]); try { t.parseLine(process.argv[2]); console.log('ok') } catch (e) { console.log('bad') }"
     out = subprocess.run([NODE or "node", "-e", script, str(ROOT / "src/agent_tracer/web/traces.js"), line], capture_output=True, text=True, check=True)
     assert python_ok == ok and out.stdout.strip() == ("ok" if ok else "bad")
+
+
+def test_the_readme_installs_the_commit_the_site_shows_and_it_exists():
+    from agent_tracer import replay
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    use = readme.split("## Use it in your agent", 1)[1].split("\n## ", 1)[0]
+    assert replay.INSTALL in use and re.fullmatch(r"[0-9a-f]{40}", replay.PIN)
+    assert "https://gb369rtl.github.io/agent-tracer/#try" in use
+    if (ROOT / ".git").exists():  # a checkout: the pinned commit is in its history (and so on GitHub, once pushed)
+        subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", replay.PIN + "^{commit}"], check=True)
