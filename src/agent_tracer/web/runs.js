@@ -2,17 +2,24 @@
 // The first list arrives inside the page (window.INDEX); later ones come from api/runs.
 // In a static replay (window.REPLAY, from agent_tracer.replay) nothing is read again: the list is the recorded one,
 // real-model runs come first under their own heading, and run pages are .html files.
-(() => {
+// In the in-browser viewer (window.LOCAL, from live.js) the list is a visitor's own files, read by the page: nothing is
+// read again, and the page is one of several views in one document, so its listeners go when `signal` aborts.
+window.AgentTracerViews = window.AgentTracerViews || {};
+window.AgentTracerViews.runs = (signal) => {
   "use strict";
   const $ = (sel) => document.querySelector(sel);
+  const on = { signal };
   const STATUSES = window.STATUSES;
   const R = window.REPLAY || null;
-  const runHref = (trace) => `run/${trace}${R ? ".html" : ""}`;
+  const L = window.LOCAL || null;
+  const runHref = (trace) => L ? L.href(`run/${trace}`) : `run/${trace}${R ? ".html" : ""}`;
   const NAMES = { completed: "completed", stopped: "stopped by the guard", error: "ended with an error", running: "running", unfinished: "unfinished" };
-  const params = new URLSearchParams(location.search);
-  let data = window.INDEX, status = STATUSES.includes(params.get("status")) ? params.get("status") : "", query = params.get("q") || "";
+  const params = new URLSearchParams(L ? L.query() : location.search);
+  let data = L ? L.index() : window.INDEX, status = STATUSES.includes(params.get("status")) ? params.get("status") : "", query = params.get("q") || "";
   let offset = data.now_ns / 1e6 - Date.now();  // the viewer's clock minus this browser's, so live durations agree with the server
   let selected = null, problem = "", lastOk = Date.now();
+  const PAGE = 1000;  // runs drawn at a time
+  let limit = PAGE;
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const usd = (x) => x == null ? "?" : x >= 1 ? "$" + x.toFixed(2) : "$" + x.toFixed(4);
@@ -40,7 +47,7 @@
     const fields = { customer: [r.customer], user: [r.user], tag: r.tags || [], day: [r.day], status: [r.status] };
     return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => {
       const at = w.indexOf(":"), name = w.slice(0, at);
-      if (at > 0 && name in fields) return fields[name].some((v) => String(v || "").toLowerCase() === w.slice(at + 1));
+      if (at > 0 && Object.hasOwn(fields, name)) return fields[name].some((v) => String(v || "").toLowerCase() === w.slice(at + 1));
       return hay.includes(w);
     });
   };
@@ -138,16 +145,21 @@
     }
     const bad = Object.entries(data.unreadable || {});
     const warn = bad.length ? ` <span class="warn">· skipped ${bad.map(([f, n]) => `${plural(n, "unreadable line")} in ${esc(f)}`).join(", ")}</span>` : "";
-    $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · read ${esc(clock(lastOk))}${warn}`;
+    const read = L ? `read in this browser at ${esc(clock(data.now_ns / 1e6))}; nothing was uploaded` : `read ${esc(clock(lastOk))}`;
+    $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · ${read}${warn}`;
   }
 
+  // a folder of thousands of runs: the newest that match are drawn, a page at a time, so the page stays quick to answer;
+  // the filters, the search and the line above the ledger still cover every run
   function render() {
-    const list = shown();
+    const all = shown(), list = all.slice(0, limit), hidden = all.length - list.length;
     if (selected && !list.some((r) => r.trace_id === selected)) selected = null;
     const focused = document.activeElement?.closest?.("tr")?.dataset.trace;
-    $(".runs tbody").innerHTML = R ? grouped(list) : list.map(row).join("");
+    $(".runs tbody").innerHTML = (R ? grouped(list) : list.map(row).join("")) + (hidden ?
+      `<tr class="more"><td class="l" colspan="12">Showing the newest ${int(list.length)} of the ${int(all.length)} runs that match. ` +
+      `<button type="button" id="more">Show ${int(Math.min(PAGE, hidden))} more</button> <span>or narrow them with the status or the search.</span></td></tr>` : "");
     if (focused) document.querySelector(`tr[data-trace="${focused}"] a`)?.focus({ preventScroll: true });
-    summary(); filters(); empty(list); source();
+    summary(); filters(); empty(all); source();
   }
 
   // a replay: the real-model runs, then the stand-in's, each under a heading
@@ -191,13 +203,14 @@
 
   // ---- filters, selection and keys ----------------------------------------------------
   function setStatus(s) {
-    status = s; selected = null; syncUrl(); render();
+    status = s; selected = null; limit = PAGE; syncUrl(); render();
   }
   function syncUrl() {
     const p = new URLSearchParams();
     if (status) p.set("status", status);
     if (query) p.set("q", query);
-    history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
+    if (L) L.replace("runs", p);
+    else history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
   }
   function move(step) {
     const rows = [...document.querySelectorAll(".runs tbody tr[data-trace]")];
@@ -214,23 +227,24 @@
     const button = e.target.closest(".statuses button");
     if (button) return setStatus(button.dataset.status);
     if (e.target.id === "clear") { query = ""; $("#q").value = ""; return setStatus(""); }
+    if (e.target.id === "more") { limit += PAGE; render(); return; }
     const tr = e.target.closest(".runs tbody tr[data-trace]");
     if (tr && !e.target.closest("a")) {
       const link = tr.querySelector("a");
       if (e.metaKey || e.ctrlKey) window.open(link.href, "_blank"); else location.href = link.href;
     }
-  });
+  }, on);
   document.addEventListener("focusin", (e) => {
     const tr = e.target.closest?.(".runs tbody tr[data-trace]");
     if (!tr) return;
     selected = tr.dataset.trace;
     document.querySelectorAll(".runs tbody tr[data-trace]").forEach((r) => r.classList.toggle("sel", r === tr));
-  });
+  }, on);
   const input = $("#q");
   input.value = query;
-  input.addEventListener("input", () => { query = input.value; selected = null; syncUrl(); render(); });
+  input.addEventListener("input", () => { query = input.value; selected = null; limit = PAGE; syncUrl(); render(); });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { input.value = ""; query = ""; syncUrl(); render(); input.blur(); }
+    if (e.key === "Escape") { input.value = ""; query = ""; limit = PAGE; syncUrl(); render(); input.blur(); }
     if (e.key === "ArrowDown" || e.key === "Enter") { e.preventDefault(); input.blur(); move(0); }
   });
   document.addEventListener("keydown", (e) => {
@@ -240,11 +254,12 @@
     else if (k === "j" || k === "ArrowDown") { e.preventDefault(); move(1); }
     else if (k === "k" || k === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (/^[1-6]$/.test(k)) setStatus(["", ...STATUSES][+k - 1]);
-  });
+  }, on);
 
   render();
-  if (!R) {
+  if (!R && !L) {
     setTimeout(poll, 1500);
     setInterval(tickDurations, 1000);
   }
-})();
+};
+if (window.INDEX) window.AgentTracerViews.runs();

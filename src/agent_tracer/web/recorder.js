@@ -1,7 +1,10 @@
 // Chart Recorder: draws one run from the view JSON in window.RUN.
 // Time runs left to right on a true scale; the vermilion pen is cumulative cost against the dashed limit.
-(() => {
+// In the in-browser viewer (live.js) the page is one of several views in one document: its listeners go when `signal` aborts.
+window.AgentTracerViews = window.AgentTracerViews || {};
+window.AgentTracerViews.run = (signal) => {
   "use strict";
+  const on = { signal };
   const ROW = 24, NS = "http://www.w3.org/2000/svg";
   const names = () => $(".names").getBoundingClientRect().width || 240;  // the sticky name column (narrower on a phone)
   const pad = () => Math.min(124, Math.max(84, $(".strip").clientWidth * 0.25));  // room right of the run for the limit and total labels
@@ -156,7 +159,7 @@
           `<td class="n">${rep.first_step}</td><td class="l">loop</td><td class="name">${esc(rep.tool)} ×${rep.count}</td><td></td><td></td><td></td>` +
           `<td class="n">${usd(rep.cost)}</td><td class="n">${usd(rows[rep.rows[rep.rows.length - 1]].total)}</td></tr>`;
       }
-      const share = r.cost != null ? `<span class="share" aria-hidden="true"><i style="width:${Math.min(100, (r.cost / cost) * 100).toFixed(1)}%"></i></span>` : "";
+      const share = r.cost != null ? `<span class="share" aria-hidden="true"><i data-share="${Math.min(100, (r.cost / cost) * 100).toFixed(1)}"></i></span>` : "";
       const isModel = r.kind === "model";
       html += `<tr class="${r.kind}${folded.has(i) ? " folded" : ""}${i === selected ? " sel" : ""}" data-row="${i}" ${folded.has(i) ? `data-in="${folded.get(i)}"` : ""}>` +
         `<td class="n">${isModel ? r.step : ""}</td><td class="l">${r.kind}</td>` +
@@ -166,6 +169,8 @@
         `<td class="n">${isModel ? (r.unexplained_tokens ? `<abbr class="hidden-tokens" title="${int(r.unexplained_tokens)} tokens in the provider's total that no usage field explains; not priced">≥</abbr>` : "") + usd(r.cost) + share : ""}</td><td class="n">${r.kind === "guard" ? "" : usd(r.total)}</td></tr>`;
     });
     $(".ledger tbody").innerHTML = html;
+    // each call's share of the cost, set as a property: the pages' Content-Security-Policy allows no inline style attribute
+    for (const bar of document.querySelectorAll(".ledger i[data-share]")) bar.style.width = bar.dataset.share + "%";
   }
 
   // ---- the drawer ---------------------------------------------------------------
@@ -242,7 +247,7 @@
     if (loop) { document.querySelectorAll(`tr[data-in="${loop.dataset.group}"]`).forEach((n) => n.classList.toggle("open")); return; }
     const hit = e.target.closest("[data-row]");
     if (hit) select(+hit.dataset.row, hit.tagName === "TR" || hit.tagName === "DIV" ? false : true);
-  });
+  }, on);
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT") return;
     const k = e.key.toLowerCase(), strip = $(".strip");
@@ -252,10 +257,10 @@
     else if (k === "f") { fit(); chart(); } else if (k === "q") document.body.classList.toggle("drawer-closed");
     else return;
     e.preventDefault();
-  });
+  }, on);
   $("#limit").addEventListener("input", wouldStop);
   $("#copy")?.addEventListener("click", () => navigator.clipboard?.writeText($("#case").textContent).then(() => { $("#copy").textContent = "copied"; }));
-  addEventListener("resize", () => { fit(); chart(); });
+  addEventListener("resize", () => { fit(); chart(); }, on);
 
   function draw() { runline(); chart(); ledger(); select(selected, false); }
   draw();
@@ -291,4 +296,5 @@
       requestAnimationFrame(pen);
     }
   }
-})();
+};
+if (window.RUN) window.AgentTracerViews.run();

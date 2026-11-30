@@ -1,7 +1,8 @@
 name: pages
 
-# The replay site (https://gb369rtl.github.io/agent-tracer/): the viewer's pages over the recorded runs in
-# replay/data, built by `agent-tracer replay` and served by GitHub Pages. No server, no key.
+# The site (https://gb369rtl.github.io/agent-tracer/): the in-browser viewer on the landing page ("Try it live"), which
+# reads a visitor's trace files in their browser, and the viewer's pages over the recorded runs in replay/data. Built by
+# `agent-tracer replay` and served by GitHub Pages. No server, no key.
 on:
   push:
     branches: [main]
@@ -19,15 +20,22 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      AGENT_TRACER_BROWSER_TESTS: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - name: Install (Python from .python-version, dependencies from uv.lock)
         run: uv sync --frozen
-      - name: Check the replay (it builds, its links resolve, every page is labelled)
-        run: uv run --frozen pytest -q tests/test_replay.py
+      - name: Install Chromium for the browser tests
+        run: uv run --frozen playwright install --with-deps chromium
+      - name: Check the site (it builds, its links resolve, every page is labelled; the live viewer reads as the Python one does, in a browser)
+        run: uv run --frozen pytest -q tests/test_replay.py tests/test_live.py tests/test_live_browser.py
       - name: Build the site
         run: uv run --frozen agent-tracer replay --out _site
       - uses: actions/configure-pages@v6

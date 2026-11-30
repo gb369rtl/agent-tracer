@@ -2,15 +2,23 @@
 // The first breakdown arrives inside the page (window.COSTS); later ones come from api/costs with the same filters.
 // In a static replay (window.REPLAY, from agent_tracer.replay) each grouping and status is a JSON file written beside
 // the page, nothing is read again, and the free-text search, which needs the viewer, is switched off.
-(() => {
+// In the in-browser viewer (window.LOCAL, from live.js) the page adds up a visitor's own files, read by the page, search
+// included; it is one of several views in one document, so its listeners go when `signal` aborts.
+window.AgentTracerViews = window.AgentTracerViews || {};
+window.AgentTracerViews.costs = (signal) => {
   "use strict";
   const $ = (sel) => document.querySelector(sel);
+  const on = { signal };
   const STATUSES = window.STATUSES;
   const R = window.REPLAY || null;
+  const L = window.LOCAL || null;
   const BY = ["customer", "user", "day"];
   const KEYS = { customer: "customer", user: "user", day: "day (UTC)" };
   const OTHERS = { customer: "users", user: "customers", day: "customers" };
-  let data = window.COSTS, by = data.by, status = data.status, query = data.q, problem = "", lastOk = Date.now(), pending = null;
+  const asked = L ? new URLSearchParams(L.query()) : null;  // the grouping, status and words the link names
+  let data = L ? L.costs(BY.includes(asked.get("by")) ? asked.get("by") : "customer", STATUSES.includes(asked.get("status")) ? asked.get("status") : "",
+    (asked.get("q") || "").trim()) : window.COSTS;
+  let by = data.by, status = data.status, query = data.q, problem = "", lastOk = Date.now(), pending = null;
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const usd = (x) => x == null ? "?" : x >= 1 ? "$" + x.toFixed(2) : "$" + x.toFixed(4);
@@ -67,7 +75,7 @@
   }
 
   function row(g) {
-    const filter = `${by}:${g.key}`, href = (R ? R.runs : "./") + "?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
+    const filter = `${by}:${g.key}`, href = (L ? L.href("runs") : (R ? R.runs : "./")) + "?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
     const unknown = (g.unknown_cost_runs ? `<span class="of note" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "") +
       (g.unexplained_tokens ? `<span class="of note" title="tokens in the providers' totals that no usage field explains; not priced` +
         (g.unexplained_max ? `, up to ${usd(g.unexplained_max)} at the output price` : "") + `">+ ${int(g.unexplained_tokens)} tokens unexplained</span>` : "");
@@ -132,7 +140,8 @@
       $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · in the replay this is not live; <a href="${esc(R.quick_start)}">run it yourself</a>`;
       return;
     }
-    $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · read ${esc(clock(lastOk))}`;
+    const read = L ? `read in this browser at ${esc(clock(data.now_ns / 1e6))}; nothing was uploaded` : `read ${esc(clock(lastOk))}`;
+    $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · ${read}`;
   }
 
   function render() {
@@ -150,6 +159,8 @@
     return p;
   };
   async function load() {
+    if (signal?.aborted) return;  // the in-browser viewer has moved to another view
+    if (L) { data = L.costs(by, status, query); render(); return; }
     const asked = params().toString();
     try {
       const res = await fetch(R ? `${R.costs}${by}-${status || "all"}.json` : "api/costs?" + asked, { cache: "no-store" });
@@ -167,7 +178,8 @@
   }
   function poll() { load().finally(() => setTimeout(poll, problem ? 4000 : 2000)); }
   function refilter() {
-    history.replaceState(null, "", "?" + params());
+    if (L) L.replace("costs", params());
+    else history.replaceState(null, "", "?" + params());
     clearTimeout(pending);
     pending = setTimeout(load, 120);
   }
@@ -178,7 +190,7 @@
     const s = e.target.closest("[data-status]");
     if (s) { status = s.dataset.status; filters(); return refilter(); }
     if (e.target.id === "clear") { query = ""; status = ""; $("#q").value = ""; filters(); refilter(); }
-  });
+  }, on);
   const input = $("#q");
   input.value = query;
   if (R) {
@@ -193,15 +205,16 @@
     if (e.key === "/") { e.preventDefault(); input.focus(); input.select(); }
     const pick = { c: "customer", u: "user", d: "day" }[e.key];
     if (pick) { by = pick; filters(); refilter(); }
-  });
+  }, on);
 
   render();
-  if (!R) setTimeout(poll, 2000);
-  else {  // a replay opened on a link that names a grouping or status: load that one
+  if (!R && !L) setTimeout(poll, 2000);
+  else if (R) {  // a replay opened on a link that names a grouping or status: load that one
     const p = new URLSearchParams(location.search), b = p.get("by"), s = p.get("status");
     if ((BY.includes(b) && b !== by) || (STATUSES.includes(s) && s !== status)) {
       by = BY.includes(b) ? b : by; status = STATUSES.includes(s) ? s : status;
       filters(); load();
     }
   }
-})();
+};
+if (window.COSTS) window.AgentTracerViews.costs();
