@@ -29,6 +29,7 @@ from typing import Any
 from . import __version__
 from .runfiles import Folder
 from .runview import STALE_AFTER, STATUSES, RunNotFound, summaries, view_of
+from .sums import add_up
 from .timeline import WEB, page
 
 INDEX = """<!doctype html>
@@ -172,7 +173,7 @@ class Viewer:
             "version": self.folder.version, "now_ns": time.time_ns(), "where": str(path), "exists": path.exists(),
             "files": len(self.folder.files()), "spans": len(self.folder.spans), "by": by, "status": status or "", "q": q or "",
             "counts": {s: sum(r.status == s for r in runs) for s in STATUSES}, "total": len(runs), "shown": len(shown),
-            "stand_in": sum(r.stand_in for r in shown), "cost": round(sum(g.cost for g in groups), 8),
+            "stand_in": sum(r.stand_in for r in shown), "cost": round(add_up(g.cost for g in groups), 8),
             "unknown_cost_runs": sum(g.unknown_cost_runs for g in groups), "days": sorted({r.day for r in shown}),
             "groups": spend.as_dicts(groups), "limits": self.limits(), "budgets": str(self.budgets),
         }

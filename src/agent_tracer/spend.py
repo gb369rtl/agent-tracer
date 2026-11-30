@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .runview import RunSummary
+from .sums import add_up
 
 BY = ("customer", "user", "day")
 NONE = ""  # the group of runs that carry no customer (or no user)
@@ -82,7 +83,7 @@ def breakdown(runs: list[RunSummary], by: str) -> list[Group]:
         other = _other(r, by)
         if other and other not in g.others:
             g.others.append(other)
-    total = sum(g.cost for g in groups.values())
+    total = add_up(g.cost for g in groups.values())
     for g in groups.values():
         g.cost = round(g.cost, 8)
         g.share = g.cost / total if total > 0 else 0.0
@@ -116,7 +117,7 @@ def table(groups: list[Group], by: str) -> str:
     lower = bool(unknown or hidden)  # the total is a lower bound
     rows.append(["total", str(sum(g.runs for g in groups)), str(sum(g.stopped for g in groups)), f"{sum(g.model_calls for g in groups):,}",
                  f"{sum(g.input_tokens for g in groups):,}", f"{sum(g.output_tokens for g in groups):,}",
-                 ("≥" if lower else "") + _usd(sum(g.cost for g in groups)), "100%" if any(g.cost for g in groups) else "0%",
+                 ("≥" if lower else "") + _usd(add_up(g.cost for g in groups)), "100%" if any(g.cost for g in groups) else "0%",
                  str(unknown) if unknown else ""])
     head = [label, *COLUMNS]
     widths = [max(len(head[i]), *(len(r[i]) for r in rows)) for i in range(len(head))]
@@ -130,7 +131,7 @@ def table(groups: list[Group], by: str) -> str:
         out += ["", f"{unpriced} run{'s' if unpriced != 1 else ''} used a model with no price; {'its' if unpriced == 1 else 'their'} cost is left out, "
                     "so a figure marked ≥ is the least that was spent."]
     if hidden:
-        upto = sum(g.unexplained_max for g in groups)
+        upto = add_up(g.unexplained_max for g in groups)
         out += ["", f"The providers' totals hold {hidden:,} tokens that their usage fields do not explain; they are not priced, so a figure "
                     f"marked ≥ may be low" + (f" (by up to ${upto:.4f} at the output price)." if upto else ".")]
     if any(g.stand_in for g in groups):

@@ -10,7 +10,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]  # requires-python is >=3.11; 3.15 is the one .python-version names
+    name: test (Python ${{ matrix.python }})
     env:
+      UV_PYTHON: ${{ matrix.python }}  # over .python-version, for uv sync and uv run alike
       AGENT_TRACER_BROWSER_TESTS: "1"  # the in-browser viewer's tests fail here, never skip, if Node or Chromium is missing
     steps:
       - uses: actions/checkout@v7
@@ -22,8 +28,10 @@ jobs:
       - uses: actions/setup-node@v7  # runs the in-browser viewer's reader against the Python one (tests/test_live.py)
         with:
           node-version: "24"
-      - name: Install (Python from .python-version, dependencies from uv.lock)
+      - name: Install (Python ${{ matrix.python }}, dependencies from uv.lock)
         run: uv sync --frozen
+      - name: Check the tests run on Python ${{ matrix.python }}
+        run: uv run --frozen python -c "import sys; print(sys.version); assert sys.version.startswith('${{ matrix.python }}.')"
       - name: Install Chromium for the browser tests (tests/test_live_browser.py)
         run: uv run --frozen playwright install --with-deps chromium
       - name: Test

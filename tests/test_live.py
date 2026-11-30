@@ -25,6 +25,7 @@ from agent_tracer.sample import agent as sample
 from agent_tracer.sample.runaways import Priced
 from agent_tracer.shared import read_ledgers
 from agent_tracer.spool import DiskSpool
+from agent_tracer.sums import add_up
 from agent_tracer.tracer import Tracer
 
 ROOT = Path(__file__).parents[1]
@@ -208,7 +209,7 @@ def test_numbers_are_rounded_and_written_as_python_does():
                          capture_output=True, text=True, check=True)
     got = json.loads(out.stdout)
     assert got[:-1] == [[f"{x:.2f}", f"{x:.4f}", round(x, 8), repr(x)] for x in NUMBERS]
-    assert got[-1] == [sum(NUMBERS)]  # Python adds floats with compensation
+    assert got[-1] == [add_up(NUMBERS)]  # compensated, as the library adds dollars (Python 3.14's sum())
 
 
 @needs_node

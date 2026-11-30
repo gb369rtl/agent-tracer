@@ -43,6 +43,7 @@ from typing import Any, Iterator
 from .runfiles import Folder
 from .runview import STATUSES, RunSummary, RunView, summaries, view_of
 from .spend import BY, as_dicts, breakdown
+from .sums import add_up
 
 REPO = "https://github.com/gb369rtl/agent-tracer"
 QUICK_START = REPO + "#quick-start"
@@ -360,7 +361,7 @@ def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
             shown = [r for r in everything if not status or r.status == status]
             groups = breakdown(shown, by)
             return {**base, "by": by, "status": status, "q": "", "counts": counts, "total": len(everything), "shown": len(shown),
-                    "stand_in": sum(r.stand_in for r in shown), "cost": round(sum(g.cost for g in groups), 8),
+                    "stand_in": sum(r.stand_in for r in shown), "cost": round(add_up(g.cost for g in groups), 8),
                     "unknown_cost_runs": sum(g.unknown_cost_runs for g in groups), "days": sorted({r.day for r in shown}),
                     "groups": as_dicts(groups), "limits": ui.current_limits(ledgers), "budgets": "replay/data/demo/budgets.json"}
 
@@ -532,7 +533,7 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
 
 <section aria-labelledby="use">
   <h2 id="use">Use it in your agent</h2>
-  <p>Install it from this repository, pinned to a commit. It needs Python 3.15, and is not on PyPI.</p>
+  <p>Install it from this repository, pinned to a commit. It needs Python 3.11 or later, and is not on PyPI.</p>
   <pre class="code"><code>{e(INSTALL)}</code></pre>
   <p>Three lines: import it, decorate the function that calls your model, and run the agent inside a block with its budget.</p>
   <pre class="code"><code>{e(SNIPPET.rstrip())}</code></pre>

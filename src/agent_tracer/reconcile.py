@@ -29,6 +29,7 @@ import httpx
 
 from . import semconv as sc
 from .runview import read_spans
+from .sums import add_up
 
 TOKEN_CLASSES = ("uncached_input", "cache_read", "cache_write_5m", "cache_write_1h", "output")
 
@@ -146,8 +147,8 @@ def anthropic(calls: list[Call], api_key_id: str, admin_key: str | None = None, 
     day0 = start.replace(hour=0, minute=0)
     days = _anthropic_pages(client, "https://api.anthropic.com/v1/organizations/cost_report",
                             {"starting_at": iso(day0), "ending_at": iso(day0 + timedelta(days=(end - day0).days + 1))}, admin_key)
-    cents = sum(float(r.get("amount", 0)) for d in days for r in d.get("results", []))
-    spent = sum(c.cost or 0.0 for c in mine)
+    cents = add_up(float(r.get("amount", 0)) for d in days for r in d.get("results", []))
+    spent = add_up(c.cost or 0.0 for c in mine)
     dollars = Comparison("anthropic", "per day, dollars", rows=[{"ledger": spent, "provider": cents / 100}],
                          note="the Cost API is per day and per organization; it matches the ledger only if nothing else used the organization that day")
     dollars.cost_error = _error(spent, cents / 100)
@@ -190,8 +191,8 @@ def openai(calls: list[Call], admin_key: str | None = None, project_id: str | No
         cost_params["project_ids"] = project_id
     r = client.get("https://api.openai.com/v1/organization/costs", params=cost_params, headers=headers)
     r.raise_for_status()
-    usd = sum(float(x.get("amount", {}).get("value", 0)) for b in r.json().get("data", []) for x in b.get("results", []))
-    spent = sum(c.cost or 0.0 for c in mine)
+    usd = add_up(float(x.get("amount", {}).get("value", 0)) for b in r.json().get("data", []) for x in b.get("results", []))
+    spent = add_up(c.cost or 0.0 for c in mine)
     dollars = Comparison("openai", "per day, dollars", rows=[{"ledger": spent, "provider": usd}],
                          note="per day and per project; matches only if nothing else used the project that day")
     dollars.cost_error = _error(spent, usd) if any(c.cost is not None for c in mine) else None
