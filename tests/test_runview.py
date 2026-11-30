@@ -69,7 +69,7 @@ def test_the_page_carries_the_run_and_cannot_be_broken_out_of(runfile):
     v = build(runfile, "loop")
     v.rows[0].content["gen_ai.output.messages"] = "</script><script>alert(1)</script>"
     html = page(v)
-    assert "</script><script>alert(1)" not in html and "<\/script>" in html
+    assert "</script><script>alert(1)" not in html and r"<\/script>" in html
     assert "window.LIVE = false" in html and "B612" in html
 
 
@@ -88,4 +88,4 @@ def test_the_cli_commands(runfile, tmp_path, capsys):
     assert cli.main(["case", str(runfile), "--run", "loop", "--case", "refund-loop"]) == 0
     out = capsys.readouterr().out
     assert "would have refused model call 3" in out and "tg import-otel" in out
-    assert json.loads(page(build(runfile, "loop")).split("window.RUN = ")[1].split("; window.LIVE")[0].replace("<\/", "</"))["run_id"] == "loop"
+    assert json.loads(page(build(runfile, "loop")).split("window.RUN = ")[1].split("; window.LIVE")[0].replace(r"<\/", "</"))["run_id"] == "loop"
