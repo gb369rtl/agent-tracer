@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import html
 import json
 import re
 import shutil
@@ -99,8 +100,12 @@ def test_every_stand_in_run_says_so(site):
 def test_every_page_carries_the_label_band(site):
     for page in pages(site):
         text = page.read_text(encoding="utf-8")
-        assert text.count('class="replay-band"') == 1 and "replayed: not live" in text, page
         assert 'href="https://github.com/gb369rtl/agent-tracer#quick-start">Run it yourself</a>' in text, page
+        if page == site / "index.html":  # the landing page is the viewer itself, live: labelled live, never as a replay
+            assert 'class="replay-band"' not in text and text.count('class="live-band"') == 1, page
+            assert "running in your browser" in text.split('class="live-band"')[1].split("</p>")[0]
+            continue
+        assert text.count('class="replay-band"') == 1 and "replayed: not live" in text and "live-band" not in text, page
 
 
 def test_every_internal_link_and_asset_resolves(site):
@@ -113,9 +118,11 @@ def test_every_internal_link_and_asset_resolves(site):
             if url.scheme in ("http", "https", "mailto", "data") or link.startswith("#"):
                 continue
             target = (page.parent / unquote(url.path)).resolve()
-            if url.path in ("", "./") or link.endswith("/"):
+            if url.path in ("", "./") or url.path.endswith("/"):
                 target = target / "index.html"
             assert target.is_file() and target.is_relative_to(site.resolve()), f"{page.relative_to(site)}: {link}"
+            if url.fragment and target.suffix == ".html":  # a link into a section of a page: the section is there
+                assert f'id="{url.fragment}"' in target.read_text(encoding="utf-8"), f"{page.relative_to(site)}: {link}"
             checked += 1
     for css in site.rglob("*.css"):
         for ref in re.findall(r"url\(\s*[\"']?([^\"')]+)", css.read_text(encoding="utf-8")):
@@ -167,7 +174,10 @@ def test_the_landing_page_shows_the_readme_block_the_tests_run(site):
     assert replay.SNIPPET == snippet()
     landing = (site / "index.html").read_text(encoding="utf-8")
     assert "with at.run(&quot;support-agent&quot;, budget=at.Budget(usd=2.00)):" in landing
-    assert landing.index('id="use"') < landing.index('id="problem"') < landing.index('id="replays"') < landing.index('id="measured"')
+    # Try it live first, then how to use it, a recorded run and how to run it yourself
+    order = ['id="try"', 'id="use"', 'id="replays"', 'id="yourself"', 'id="problem"', 'id="measured"']
+    assert [landing.index(x) for x in order] == sorted(landing.index(x) for x in order)
+    assert html.escape(replay.INSTALL) in landing and "at.SharedBudget(" in landing
     assert "git clone https://github.com/gb369rtl/agent-tracer &amp;&amp; cd agent-tracer &amp;&amp; docker compose up --build" in landing
     assert 'href="https://github.com/gb369rtl/agent-tracer#the-problem"' in landing
 

@@ -34,6 +34,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "agent-tracer[ui,providers]",
+    "playwright>=1.65.2",
     "pytest>=9.2.0",
 ]
 

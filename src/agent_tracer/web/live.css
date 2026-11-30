@@ -1,0 +1,62 @@
+/* The in-browser viewer (live.js), in the Chart Recorder theme (tokens in tokens.css): the band that says the page is
+   live, the "Try it live" box, and the views mounted in #view. The vermilion pen still means one thing only: money
+   against a limit; a problem reading a file is in the warning ink, like the viewer's own. */
+
+/* the views and the about page are mounted in place, as if they were the body's own children */
+#view, #about { display: contents; }
+#about[hidden], .try-open[hidden], .try-state[hidden] { display: none; }
+
+/* the band at the top: live, not a replay. Its mark is drawn like the index's "running" status */
+.live-band { margin: 0; padding: 5px 16px; display: flex; flex-wrap: wrap; gap: 2px 16px; align-items: baseline;
+  background: var(--panel); border-bottom: 1px solid var(--grid-major); color: var(--ink); font: 12px/1.45 var(--sans); }
+.live-band .what { margin-right: auto; }
+.live-band .what::before { content: "live"; display: inline-block; margin-right: 8px; padding: 0 6px; background: var(--ink); color: var(--paper);
+  font-size: 10px; line-height: 15px; letter-spacing: .08em; text-transform: uppercase; vertical-align: 1px; }
+.live-band a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--ink-2); white-space: nowrap; }
+.live-band a:hover { border-bottom-color: var(--ink); }
+/* the timeline is a grid of rows: the band takes the first */
+body.live-view:has(> .live-band) .desk { min-height: 0; }
+body.live-view:has(> .live-band) { grid-template-rows: auto auto auto 1fr auto; }
+@media (max-width: 900px) { body.live-view:has(> .live-band) { grid-template-rows: none; } }
+
+/* ---- Try it live --------------------------------------------------------------------------------- */
+.about-sheet section.try { padding-bottom: 14px; }
+.drop { margin: 12px 0 8px; padding: 14px; display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; max-width: 1120px;
+  border: 1.5px dashed var(--ink-2); background-color: var(--paper);
+  background-image: linear-gradient(var(--grid-minor) 1px, transparent 1px), linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px);
+  background-size: 10px 10px; }
+body.dragging .drop { border-style: solid; border-color: var(--ink); background-color: var(--panel); }
+.try.reading .drop { border-style: solid; }
+.drop .pick, .drop .sample { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
+.drop .sample { margin-left: auto; }
+.drop .or { color: var(--ink-2); font-size: 13px; background: var(--paper); padding: 0 4px; }
+.drop button, .try-open button { font: 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); background: var(--paper);
+  border: 1.5px solid var(--ink); border-radius: 0; padding: 0 14px; min-height: 36px; cursor: pointer; }
+.drop button.primary { background: var(--ink); color: var(--paper); }
+.drop button:hover { box-shadow: inset 0 -3px 0 var(--ink-2); }
+.drop button:disabled { cursor: progress; opacity: .55; }
+.drop button:focus-visible, .try-open button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.try-state { margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--ink); background: var(--panel); max-width: 110ch; }
+.try-state.busy { border-left-style: dotted; }
+.try-state.problem { border-left-color: var(--warn); color: var(--ink); }
+.try-state.problem b { color: var(--warn); }
+.try-state code, .try-open code, .private code { font: 12px var(--mono); }
+.try-open { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin: 8px 0; padding: 6px 10px; border: 1px solid var(--bar-tint);
+  max-width: 110ch; }
+.try-open .what { margin-right: auto; }
+.try-open .note { color: var(--warn); }
+.try-open a { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; text-decoration: none; border-bottom: 1.5px solid var(--ink); font-weight: 700; }
+.try-open button { min-height: 28px; padding: 0 10px; font-size: 11px; }
+.private { color: var(--ink-2); font-size: 13px; }
+.private b { color: var(--ink); }
+
+@media (max-width: 760px) {
+  .live-band { padding: 5px 12px; }
+  .drop { padding: 12px; gap: 14px; }
+  .drop .pick, .drop .sample { width: 100%; }
+  .drop .sample { margin-left: 0; }
+  .drop button { width: 100%; }
+  .drop .or { padding: 0; }
+}
+/* a phone or tablet cannot pick a folder */
+@media (pointer: coarse) { .drop button.folder { display: none; } }

@@ -13,11 +13,19 @@ server again (the costs page grouped another way, or filtered by status), the re
 written beside the pages; the costs page's free-text search needs the viewer and is switched off. Nothing is
 read again, so nothing is live, and every page says so in a band at the top. Runs on real models come first,
 under their own heading, and are marked as real; every run of the demo is marked as the stand-in model's.
+
+The landing page (index.html) is live: the viewer itself, running in the visitor's browser. It holds the same
+three pages as templates, and web/live.js mounts them over trace files the visitor opens (read by web/traces.js,
+which computes what runview.py and spend.py compute), or over the recordings copied to sample/. Nothing is
+uploaded. Every page carries a Content-Security-Policy that allows scripts, styles and fonts from the site only
+(the replay pages' inline scripts by their hashes), and no request to any other site.
 """
 
 from __future__ import annotations
 
+import base64
 import gzip
+import hashlib
 import html
 import json
 import random
@@ -63,6 +71,11 @@ DEMO_NOTES = {
     "overloaded": "The provider failed at the third model call.",
 }
 
+# The commit "Use it in your agent" installs, on github.com/gb369rtl/agent-tracer. It is not on PyPI (the name
+# agent-tracer there is another project's). tests/test_live.py checks the README pins the same one, and that it exists.
+PIN = "79a5938e557920607f25f7e2bb2122df776f7458"
+INSTALL = f'pip install "agent-tracer @ git+{REPO}@{PIN}"'
+
 # "Use it in your agent", as the README has it; tests/test_replay.py holds the two equal, and tests/test_readme.py runs it
 SNIPPET = '''import agent_tracer as at
 
@@ -78,6 +91,27 @@ with at.run("support-agent", budget=at.Budget(usd=2.00)):   # one run, with a do
 def model_name(model: str) -> str:
     plain = model.rsplit(":", 1)[-1]
     return NAMES.get(plain, plain)
+
+
+# ---- the Content-Security-Policy on every page -----------------------------------------------------
+CSP = ("default-src 'none'; script-src 'self'{scripts}; style-src 'self'{styles}; font-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'")
+
+
+def _sha256(text: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode("ascii") + "'"
+
+
+def with_csp(page: str) -> str:
+    """The page with its Content-Security-Policy first in <head>: the site's own scripts, styles and fonts, and each
+    inline script and style element by its hash; no request to any other site, no inline style attribute."""
+    scripts = "".join(" " + _sha256(s) for s in re.findall(r"<script>(.*?)</script>", page, re.S))
+    styles = "".join(" " + _sha256(s) for s in re.findall(r"<style>(.*?)</style>", page, re.S))
+    meta = f'<meta http-equiv="Content-Security-Policy" content="{CSP.format(scripts=scripts, styles=styles)}">'
+    head, sep, rest = page.partition('<meta charset="utf-8">')
+    if not sep:
+        raise ValueError("a page with no <meta charset> to put its policy after")
+    return f"{head}{sep}\n{meta}{rest}"
 
 
 def _and(items: list[str]) -> str:
@@ -234,11 +268,36 @@ def _slim(view: RunView) -> RunView:
 
 
 # ---- the pages ---------------------------------------------------------------------------------
-def _band(text: str, about: str | None = "./") -> str:
-    """The slim band at the top of every page: what was recorded, and that this is a replay."""
-    home = f' <a href="{about}">About these pages</a>' if about else ""
+def _band(text: str, home: str = "./") -> str:
+    """The slim band at the top of every replay page: what was recorded, and that this is a replay."""
     return (f'<p class="replay-band" role="note"><span>{html.escape(text)}</span> '
-            f'<a href="{html.escape(QUICK_START)}">Run it yourself</a>{home}</p>\n')
+            f'<a href="{home}#try">Try it live</a> <a href="{html.escape(QUICK_START)}">Run it yourself</a></p>\n')
+
+
+def _markup(page: str) -> str:
+    """A page's body without its scripts: one of the views the in-browser viewer mounts."""
+    body = page.split("<body>\n", 1)[1]
+    return body[: body.index("<script")].rstrip()
+
+
+MISSING = """<header class="runline" aria-label="viewer"><a class="back" href="#runs">&larr; all runs</a></header>
+<main class="sheet"><section class="empty"><h1 class="missing-what">No such run</h1>
+<p>The link names a run that is not in the files open now.</p>
+<p><a href="#runs">Back to all runs</a></p></section></main>"""
+
+
+def live_views() -> dict[str, str]:
+    """The viewer's three pages, and a missing run, as the in-browser viewer mounts them: the markup of ui.INDEX,
+    ui.COSTS and the timeline page, with links to #runs and #costs, which live.js points at the files open."""
+    from . import ui
+    from .timeline import PAGE
+
+    pages = {**ui.SERVED_PAGE, "runs": "#runs", "costs": "#costs", "about": '<a href="#try">about</a>',
+             "home": '<a class="home" href="#try"><b>agent-tracer</b></a>'}
+    blank = {"where": "", "data": "null", "statuses": "[]"}
+    timeline = PAGE.format(title="", fonts="", css="", head="", band="", case="", data="null", live="false", served="", js="")
+    return {"runs": _markup(ui.INDEX.format(**blank, **pages)), "costs": _markup(ui.COSTS.format(**blank, **pages)),
+            "run": _markup(timeline), "missing": MISSING}
 
 
 def _models(runs: list[RunSummary]) -> list[str]:
@@ -323,12 +382,21 @@ def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
         def write(rel: str, text: str) -> None:
             path = out / rel
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.write_text(with_csp(text) if rel.endswith(".html") else text, encoding="utf-8")
             written.append(path)
 
         out.mkdir(parents=True, exist_ok=True)
         (out / MARKER).write_text("built by agent-tracer replay\n", encoding="utf-8")
         shutil.copytree(WEB, out / "static", ignore=shutil.ignore_patterns("__pycache__"))
+        # the sample the in-browser viewer opens: the same recordings, as they are kept (the browser unpacks the gzipped ones)
+        sample = []
+        for path in sorted([*(data / "real").glob("*.jsonl"), *(data / "demo").rglob("*.jsonl.gz")]):
+            rel = Path("sample") / path.relative_to(data)
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, out / rel)
+            sample.append(rel.as_posix())
+        if budgets.exists():
+            shutil.copyfile(budgets, out / "sample" / "budgets.json")
         embed = lambda value: json.dumps(value).replace("</", "<\\/")  # noqa: E731  (no "</script>" inside a script)
         where = "replay/data"
         write("runs.html", ui.INDEX.format(where=where, data=embed(index), statuses=json.dumps(STATUSES), **pages))
@@ -346,7 +414,7 @@ def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
                 write(f"run/{r.trace_id}.html", page(view, live=False, runfile=recorded.runfile(r.trace_id), served=served,
                                                      head='\n<link rel="stylesheet" href="../static/replay.css">',
                                                      band=_band(run_label(r, demo_day), "../")))
-        write("index.html", landing(real.runs, demo.runs, views, ledgers, _band(site_label(real.runs, demo.runs, demo_day), None), demo_day))
+        write("index.html", landing(real.runs, demo.runs, views, ledgers, demo_day, sample, "sample/budgets.json" if budgets.exists() else ""))
     return written
 
 
@@ -375,7 +443,17 @@ def _row(r: RunSummary, note: str) -> str:
             f'<td class="l c-note">{e(note)}{ended}</td></tr>')
 
 
-def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, RunView], ledgers: list, band: str, demo_day: str) -> str:
+LIVE_BAND = ("The viewer, running in your browser. A file you open is read here and never uploaded; "
+             "closing or reloading the tab forgets it.")
+
+SHARED_SNIPPET = '''shared = at.SharedBudget("runs/budgets.sqlite", per_customer=50.00, per_user=5.00, overall=200.00)   # dollars a day (UTC)
+with at.run("support-agent", budget=at.Budget(usd=2.00, shared=shared), customer="acme", user="u-1042"):
+    answer = agent.handle(question)'''
+
+
+def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, RunView], ledgers: list, demo_day: str,
+            sample: list[str], budgets: str) -> str:
+    """index.html: the in-browser viewer ("Try it live") first, then how to use it, the recorded runs and the rest."""
     e = html.escape
     rows = []
     for r in real:  # in the order they were recorded
@@ -394,48 +472,78 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
     limits = [r for r in ledgers if r.limit_usd is not None]
     limit_words = _and([f"{r.scope} {r.key} at ${r.limit_usd:.2f} a {'day' if len(r.period) == 10 else 'month'}" for r in limits])
     real_models = _and(_models(real))
+    fonts = "".join(f'<link rel="preload" href="static/fonts/{f}.woff2" as="font" type="font/woff2" crossorigin>\n'
+                    for f in ("B612-Regular", "B612-Bold", "B612Mono-Regular"))
+    templates = "".join(f'<template id="view-{k}">\n{markup}\n</template>\n' for k, markup in live_views().items())
+    sample_words = (f"{len(real) + len(demo)} recorded runs: {len(real)} on {real_models}, {len(demo)} from the offline demo's "
+                    f"stand-in model, with {stopped} stopped by the guard")
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>agent-tracer · recorded runs, replayed</title>
-<meta name="description" content="agent-tracer traces an AI agent with OpenTelemetry, puts tokens and cost on every call, and stops a runaway run before it crosses its budget. Recorded runs, replayed.">
+<title>agent-tracer · trace an agent, keep it inside its budget</title>
+<meta name="description" content="agent-tracer traces an AI agent with OpenTelemetry, puts tokens and cost on every call, and stops a runaway run before it crosses its budget. Open your own trace file here: it is read in your browser and never uploaded.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="static/fonts.css">
+{fonts}<link rel="stylesheet" href="static/fonts.css">
 <link rel="stylesheet" href="static/tokens.css">
-<link rel="stylesheet" href="static/runs.css">
+<link rel="stylesheet" href="static/runs.css" id="css-runs">
+<link rel="stylesheet" href="static/recorder.css" id="css-run" media="not all">
 <link rel="stylesheet" href="static/replay.css">
+<link rel="stylesheet" href="static/live.css">
 </head>
 <body class="about">
-{band}<header class="runline" aria-label="site">
-  <span><b>agent-tracer</b> · recorded runs, replayed</span>
-  <nav class="pages" aria-label="pages"><a href="./" aria-current="page">about</a><a href="runs.html">runs</a><a href="costs.html">costs</a></nav>
+<p class="live-band" role="note"><span class="what">{e(LIVE_BAND)}</span> <a href="#replays">See a recorded run</a> <a href="{QUICK_START}">Run it yourself</a></p>
+<div id="view"></div>
+<div id="about">
+<header class="runline" aria-label="site">
+  <span><b>agent-tracer</b> · trace an agent, keep it inside its budget</span>
+  <nav class="pages" aria-label="pages"><a href="#try" aria-current="page">try it live</a><a href="runs.html">recorded runs</a><a href="costs.html">recorded costs</a></nav>
   <a class="viewer-note" href="{REPO}">github.com/gb369rtl/agent-tracer</a>
 </header>
 <main class="about-sheet">
 <section class="intro" aria-labelledby="what">
   <h1 id="what">agent-tracer</h1>
-  <p>A Python library that traces an AI agent with OpenTelemetry, with tokens and cost on every model call and tool call, and a guard inside the running agent that stops a runaway run, or moves it to a cheaper model, before it crosses its budget. Its viewer lists every run in a folder, opens each on a strip-chart timeline with its ledger, and adds up cost by customer, user and day; a budget can also be shared by every run and process on a machine. These pages are that viewer, replaying recorded runs.</p>
+  <p>A Python library that traces an AI agent with OpenTelemetry, with tokens and cost on every model call and tool call, and a guard inside the running agent that stops a runaway run, or moves it to a cheaper model, before it crosses its budget. Its viewer lists every run in a folder, opens each on a strip-chart timeline with its ledger, and adds up cost by customer, user and day; a budget can also be shared by every run and process on a machine. This page is that viewer, running in your browser.</p>
+</section>
+
+<section class="try" id="try" aria-labelledby="try-it">
+  <h2 id="try-it">Try it live</h2>
+  <p>Open the traces your agent wrote, and see them as the viewer shows them: every run with its status and its cost against its limit, where the guard stopped a run and why, each run on its timeline, and cost added up by customer, user and day. It reads the run files <code>at.run</code> writes (<code>./runs/*.jsonl</code>), a <code>DiskSpool</code>'s segments, and other OTLP JSON Lines exports, such as the OpenTelemetry Collector's file exporter's; a gzipped file is unpacked first.</p>
+  <div class="drop">
+    <div class="pick">
+      <button type="button" id="try-choose" class="primary">Choose trace files</button>
+      <button type="button" id="try-choose-folder" class="folder">Choose a folder</button>
+      <span class="or">or drop them, or a whole runs folder, anywhere on this page</span>
+    </div>
+    <div class="sample">
+      <button type="button" id="try-sample" data-files="{e(json.dumps(sample))}" data-budgets="{e(budgets)}">Load the sample traces</button>
+      <span class="or">{e(sample_words)}</span>
+    </div>
+    <input type="file" id="try-files" class="sr" multiple accept=".jsonl,.ndjson,.json,.gz,.txt,application/json,application/gzip" tabindex="-1" aria-hidden="true">
+    <input type="file" id="try-folder" class="sr" webkitdirectory tabindex="-1" aria-hidden="true">
+  </div>
+  <p class="try-state" role="status" aria-live="polite" hidden></p>
+  <p class="try-open" hidden><span class="what"></span> <a class="to-runs" href="#try">the runs</a> <a class="to-costs" href="#try">the costs</a> <button type="button" class="forget">close it</button></p>
+  <p class="private"><b>Your files stay on your computer.</b> This page reads them in your browser and never uploads them. Once it has loaded, the only thing it fetches is the sample, from this site, when you ask for it; its Content-Security-Policy forbids any request to another site. Nothing is stored, so closing or reloading the tab forgets what you opened.</p>
+  <noscript><p class="try-state problem">The viewer on this page runs in your browser and needs JavaScript. The recorded runs below work without it.</p></noscript>
 </section>
 
 <section aria-labelledby="use">
   <h2 id="use">Use it in your agent</h2>
-  <pre class="code"><code>git clone {REPO}
-pip install "./agent-tracer[ui]"    # not on PyPI yet; [ui] adds the viewer</code></pre>
+  <p>Install it from this repository, pinned to a commit. It needs Python 3.15, and is not on PyPI.</p>
+  <pre class="code"><code>{e(INSTALL)}</code></pre>
+  <p>Three lines: import it, decorate the function that calls your model, and run the agent inside a block with its budget.</p>
   <pre class="code"><code>{e(SNIPPET.rstrip())}</code></pre>
-  <p>Each call inside the run is a span with its tokens and cost, written to a run file as it ends. If the run would cross $2.00, the guard refuses the call and raises <code>at.RunStopped</code>. Then <code>agent-tracer ui</code> opens the viewer on http://127.0.0.1:8040. The tests run this block against the Anthropic SDK, so it stays true. More in the <a href="{REPO}#use-it-in-your-agent">README</a>.</p>
-</section>
-
-<section aria-labelledby="problem">
-  <h2 id="problem">The problem</h2>
-  <p>Most teams running agents already have observability; what they lack is control of the money. Provider budgets only alert (<a href="https://developers.openai.com/api/docs/guides/spend-limits.md">OpenAI</a>: "Spend alerts do not enforce a cap"), and the costliest incidents are loops nobody stops in time, such as a sub-agent that ran the same failing command more than 300 times over 4.6 hours (<a href="https://github.com/anthropics/claude-code/issues/15909">anthropics/claude-code#15909</a>). Only 43% of companies track AI cost by customer (<a href="https://cloudzero.com/press-releases/20260212">CloudZero, February 2026</a>). <a href="{REPO}#the-problem">The problem in full, with its sources</a>.</p>
+  <p>The budget is the guard's. Before every model call it reserves the call's worst case against the dollar limit, and if the run would cross $2.00 it refuses the call and raises <code>at.RunStopped</code>. To hold a customer, a user or a whole day to a limit shared by every run and process on the machine, give the budget a shared one:</p>
+  <pre class="code"><code>{e(SHARED_SNIPPET)}</code></pre>
+  <p>Each span is written, as it ends, to a run file in <code>./runs</code> (or <code>$AGENT_TRACER_RUNS</code>). To look at it, open that file, or the whole folder, in <a href="#try">Try it live</a> above; or, on your own machine, install <code>agent-tracer[ui]</code> and run <code>agent-tracer ui</code>. The tests run the first block against the Anthropic SDK, so it stays true. More in the <a href="{REPO}#use-it-in-your-agent">README</a>.</p>
 </section>
 
 <section aria-labelledby="replays">
-  <h2 id="replays">The replays</h2>
-  <p>Every run below opens on its timeline. The real runs come first: the sample support agent on {e(real_models)}, recorded {e(_and(sorted({r.day for r in real})))} through Anthropic's API. Then the offline demo, which needs no key: its model is a scripted stand-in, priced as the model it names, and every page marks it.</p>
+  <h2 id="replays">See a recorded run</h2>
+  <p>Recorded runs, replayed: not live. Every run below opens on its timeline. The real runs come first: the sample support agent on {e(real_models)}, recorded {e(_and(sorted({r.day for r in real})))} through Anthropic's API. Then the offline demo, which needs no key: its model is a scripted stand-in, priced as the model it names, and every page marks it.</p>
   <table class="replays">
     <caption class="sr">Recorded runs: status, run, model, model calls, cost against the dollar limit, and what each shows</caption>
     <thead><tr><th class="l" scope="col">status</th><th class="l" scope="col">run</th><th class="l" scope="col">model</th><th scope="col">calls</th><th scope="col">$ / limit</th><th class="l" scope="col">what it shows</th></tr></thead>
@@ -454,6 +562,17 @@ pip install "./agent-tracer[ui]"    # not on PyPI yet; [ui] adds the viewer</cod
   </ul>
 </section>
 
+<section aria-labelledby="yourself">
+  <h2 id="yourself">Run it yourself</h2>
+  <pre class="code"><code>git clone {REPO} &amp;&amp; cd agent-tracer &amp;&amp; docker compose up --build</code></pre>
+  <p>Then open http://127.0.0.1:8040: the viewer, over the demo's runs, with one more written live. No key is needed. Without Docker, <code>uv sync</code>, <code>uv run agent-tracer demo</code>, <code>uv run agent-tracer ui</code>. The <a href="{QUICK_START}">Quick start</a> has the rest.</p>
+</section>
+
+<section aria-labelledby="problem">
+  <h2 id="problem">The problem</h2>
+  <p>Most teams running agents already have observability; what they lack is control of the money. Provider budgets only alert (<a href="https://developers.openai.com/api/docs/guides/spend-limits.md">OpenAI</a>: "Spend alerts do not enforce a cap"), and the costliest incidents are loops nobody stops in time, such as a sub-agent that ran the same failing command more than 300 times over 4.6 hours (<a href="https://github.com/anthropics/claude-code/issues/15909">anthropics/claude-code#15909</a>). Only 43% of companies track AI cost by customer (<a href="https://cloudzero.com/press-releases/20260212">CloudZero, February 2026</a>). <a href="{REPO}#the-problem">The problem in full, with its sources</a>.</p>
+</section>
+
 <section aria-labelledby="measured">
   <h2 id="measured">Measured</h2>
   <table class="figures">
@@ -467,17 +586,17 @@ pip install "./agent-tracer[ui]"    # not on PyPI yet; [ui] adds the viewer</cod
   </table>
   <p><a href="{RESULTS}">RESULTS.md</a> has the method, the machines and every figure.</p>
 </section>
-
-<section aria-labelledby="yourself">
-  <h2 id="yourself">Run it yourself</h2>
-  <pre class="code"><code>git clone {REPO} &amp;&amp; cd agent-tracer &amp;&amp; docker compose up --build</code></pre>
-  <p>Then open http://127.0.0.1:8040: the viewer, over the demo's runs, with one more written live. No key is needed. Without Docker, <code>uv sync</code>, <code>uv run agent-tracer demo</code>, <code>uv run agent-tracer ui</code>. The <a href="{QUICK_START}">Quick start</a> has the rest.</p>
-</section>
 </main>
 <footer class="foot">
   <span><a href="{REPO}">Repository</a> · <a href="{REPO}#readme">README</a> · <a href="{RESULTS}">RESULTS.md</a> · <a href="{REPO}/blob/main/DESIGN.md">DESIGN.md</a></span>
   <span>Fonts: B612 and B612 Mono, <a href="static/fonts/OFL.txt">SIL Open Font License</a></span>
 </footer>
+</div>
+{templates}<script src="static/traces.js"></script>
+<script src="static/runs.js"></script>
+<script src="static/costs.js"></script>
+<script src="static/recorder.js"></script>
+<script src="static/live.js"></script>
 </body>
 </html>
 """
