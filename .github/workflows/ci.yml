@@ -10,13 +10,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      AGENT_TRACER_BROWSER_TESTS: "1"  # the in-browser viewer's tests fail here, never skip, if Node or Chromium is missing
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true
+      - uses: actions/setup-node@v7  # runs the in-browser viewer's reader against the Python one (tests/test_live.py)
+        with:
+          node-version: "24"
       - name: Install (Python from .python-version, dependencies from uv.lock)
         run: uv sync --frozen
+      - name: Install Chromium for the browser tests (tests/test_live_browser.py)
+        run: uv run --frozen playwright install --with-deps chromium
       - name: Test
         run: uv run pytest -q
 
