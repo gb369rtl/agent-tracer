@@ -533,7 +533,7 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
 
 <section aria-labelledby="use">
   <h2 id="use">Use it in your agent</h2>
-  <p>Install it from this repository, pinned to a commit. It needs Python 3.15, and is not on PyPI.</p>
+  <p>Install it from this repository, pinned to a commit. It needs Python 3.11 or later, and is not on PyPI.</p>
   <pre class="code"><code>{e(INSTALL)}</code></pre>
   <p>Three lines: import it, decorate the function that calls your model, and run the agent inside a block with its budget.</p>
   <pre class="code"><code>{e(SNIPPET.rstrip())}</code></pre>
