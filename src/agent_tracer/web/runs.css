@@ -56,6 +56,11 @@ table.runs { border-collapse: collapse; width: 100%; }
 .runs td.c-end .unexplained { color: var(--warn); }
 abbr.hidden-tokens { text-decoration: none; border-bottom: 1px dotted var(--warn); color: var(--warn); margin-right: 1px; cursor: help; }
 .runs tr.running td.c-took { font-weight: 700; }
+/* a big folder: the newest runs that match are drawn a page at a time */
+.runs tbody tr.more, .runs tbody tr.more:hover { cursor: default; background: none; }
+.runs tr.more td { height: auto; padding: 12px 8px 16px; white-space: normal; color: var(--ink-2); }
+.runs tr.more button { font: 11px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); background: var(--paper);
+  border: 1.5px solid var(--ink); padding: 0 10px; min-height: 28px; margin: 0 6px; cursor: pointer; }
 .runs td.c-sum { display: none; }
 
 .status { display: inline-block; min-width: 11ch; text-align: center; letter-spacing: .08em; text-transform: uppercase; font-size: 11px; line-height: 16px;
@@ -140,6 +145,8 @@ table.shared tbody tr { cursor: default; }
   .runs td.c-took { grid-area: took; text-align: right; }
   .runs td.c-started { grid-area: started; color: var(--ink-2); } .runs td.c-end { grid-area: end; min-width: 0; white-space: normal; text-align: right; }
   .runs td.c-end:empty, .runs td.c-model:empty, .runs td.c-for:empty { display: none; }
+  .runs tbody tr.more { display: block; }
+  .runs tr.more button { display: block; width: 100%; min-height: 36px; margin: 8px 0; }
   .runs tbody tr.sel td:first-child { box-shadow: none; }
   .runs tbody tr.sel { box-shadow: inset 3px 0 0 var(--ink); }
   .pages { order: 3; width: 100%; }
