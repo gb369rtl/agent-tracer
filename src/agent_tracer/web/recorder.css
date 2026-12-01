@@ -108,3 +108,6 @@ body.drawer-closed .drawer { display: none; }
 .standin { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); border: 1px dashed var(--ink-2); padding: 0 5px; }
 .verdict .problem { color: var(--warn); }
 abbr.hidden-tokens { text-decoration: none; border-bottom: 1px dotted var(--warn); color: var(--warn); margin-right: 1px; cursor: help; }
+/* waste and loops found in an imported coding agent's session, one per line under the verdict */
+.verdict ul.findings { margin: 6px 0 0; padding: 0 0 0 18px; font-size: 13px; color: var(--ink); max-width: 110ch; }
+.verdict ul.findings li { margin: 2px 0; }

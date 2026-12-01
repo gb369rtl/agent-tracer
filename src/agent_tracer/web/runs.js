@@ -134,7 +134,7 @@ window.AgentTracerViews.runs = (signal) => {
       `<td class="n c-in">${int(r.input_tokens)}</td><td class="n c-out">${int(r.output_tokens)}</td>` +
       `<td class="n c-money">${hidden(r)}${usd(r.cost)}${limit}${pen(r)}${paid(r)}</td>` +
       `<td class="l c-sum num">${plural(r.model_calls, "call")} · ${int(r.input_tokens)} in · ${int(r.output_tokens)} out</td>` +
-      `<td class="l c-end">${esc(r.stop)}${moved}${r.unexplained_tokens ? `<span class="unexplained">${r.stop ? " · " : ""}${int(r.unexplained_tokens)} tokens unexplained</span>` : ""}</td></tr>`;
+      `<td class="l c-end">${esc(r.stop)}${moved}${r.waste_usd ? `<span class="waste" title="Waste and loops found in it: open the run for each">${r.stop ? " · " : ""}waste ≈${usd(r.waste_usd)}</span>` : ""}${r.unexplained_tokens ? `<span class="unexplained">${r.stop ? " · " : ""}${int(r.unexplained_tokens)} tokens unexplained</span>` : ""}</td></tr>`;
   }
 
   function empty(list) {

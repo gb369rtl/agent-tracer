@@ -72,6 +72,7 @@ abbr.hidden-tokens { text-decoration: none; border-bottom: 1px dotted var(--warn
 /* an imported coding agent's session: who paid (graphite, not the money colour: it is a label, not spend against a limit) */
 abbr.billing { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-left: 6px; white-space: nowrap;
   text-decoration: none; border-bottom: 1px dotted var(--ink-2); cursor: help; }
+.runs td.c-end .waste { color: var(--ink-2); white-space: nowrap; }
 /* a subagent's run, under the session that started it */
 .runs tr.child td.c-run .nest { color: var(--ink-2); }
 .runs tr.child td.c-run .nest.d2 { padding-left: .8em; }

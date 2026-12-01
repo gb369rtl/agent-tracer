@@ -23,7 +23,7 @@
     GUARD_LIMIT_USD: "agent_tracer.guard.limit_usd", GUARD_PERIOD: "agent_tracer.guard.period", RESERVED_USD: "agent_tracer.guard.reserved.usd",
     STATE_DIFF: "agent_tracer.state.diff", STEP: "agent_tracer.step", STAND_IN: "agent_tracer.stand_in",
     SOURCE: "agent_tracer.source", BILLING: "agent_tracer.billing", PARENT_RUN: "agent_tracer.run.parent", DEPTH: "agent_tracer.run.depth",
-    TTL_ASSUMED: "agent_tracer.cost.ttl_assumed",
+    TTL_ASSUMED: "agent_tracer.cost.ttl_assumed", FINDINGS: "agent_tracer.findings", WASTE_USD: "agent_tracer.waste.usd",
   };
   const MODEL_OPS = [SC.OP_CHAT, SC.OP_GENERATE_CONTENT];
   const SHARED_LIMITS = ["customer", "user", "day", "month"];
@@ -336,6 +336,7 @@
       billing: truthy(at(resource || {}, SC.BILLING, null)) ? pyStr(resource[SC.BILLING])
         : calls.length && calls.every((s) => s.attrs[SC.COST_SOURCE] === "local") ? "local" : "",
       parent: truthy(ra[SC.PARENT_RUN]) ? pyStr(ra[SC.PARENT_RUN]) : "", depth: truthy(ra[SC.DEPTH]) ? toInt(ra[SC.DEPTH]) : 0,
+      waste_usd: truthy(ra[SC.WASTE_USD]) ? float(ra[SC.WASTE_USD]) : 0,
     };
     r.stop = stopWords(r, spans, guards);
     return r;
@@ -477,6 +478,7 @@
       source: chosen.source, billing: chosen.billing, parent: chosen.parent,
       children: runs.filter((r) => r.parent && r.parent === chosen.trace_id).map((r) => ({ trace_id: r.trace_id, run_id: r.run_id, agent: r.agent, cost: r.cost })),
       ttl_assumed: mine.filter((s) => MODEL_OPS.includes(s.attrs[SC.OPERATION]) && truthy(s.attrs[SC.TTL_ASSUMED])).length,
+      findings: findingsOf(ra[SC.FINDINGS]), waste_usd: chosen.waste_usd,
     };
     const quiet = Number(nowNs - chosen.last_ns) / 1e9;
     view.verdict = verdict(view, quiet);
@@ -486,6 +488,11 @@
       if (m > 0) view.compared = `${fixed(view.cost / m, 1)}x the median of this agent's other ${same.length} runs.`;
     }
     return view;
+  }
+
+  function findingsOf(value) {
+    const found = truthy(value) ? json(value) : [];
+    return Array.isArray(found) ? found.filter(isDict) : [];
   }
 
   // runs of the same tool call, with only model calls (and guard blocks) in between
@@ -522,6 +529,8 @@
   }
 
   const SOURCES = { "claude-code": "Claude Code", codex: "Codex" };
+  const WASTE_KINDS = { retry_storm: "a retry storm", loop: "a loop", repeated_reads: "repeated reads", idle_cache: "idle cache expiry",
+    subagents: "many subagents" };
   const HOOK_LIMITS = { usd: "dollar limit", tokens: "token limit", steps: "limit on model calls" };  // the guard as a coding agent's hook
   const BILLED = {  // how the dollars of an imported session are to be read, by who paid
     plan: "; plan-billed, so that is the API-equivalent price, not a charge on the plan.",
@@ -583,6 +592,14 @@
       const spent = v.children.map((c) => c.cost), n = v.children.length;
       const more = spent.every((c) => c != null) ? money(fsum(spent)) : "an amount not all priced";
       text += ` ${n} subagent${n !== 1 ? "s" : ""} spent ${more} more, in ${n === 1 ? "its" : "their"} own run${n !== 1 ? "s" : ""}.`;
+    }
+    if (v.findings.length) {
+      const n = v.findings.length, kinds = [];
+      for (const f of v.findings) {
+        const word = at(WASTE_KINDS, pyStr(f.kind), pyStr(f.kind));
+        if (!kinds.includes(word)) kinds.push(word);
+      }
+      text += ` ${n} waste pattern${n !== 1 ? "s" : ""} found` + (truthy(v.waste_usd) ? `, about ${money(v.waste_usd)}` : "") + `: ${kinds.join(", ")}.`;
     }
     if (v.ttl_assumed && v.cost != null) {
       text += ` ${v.ttl_assumed} model call${v.ttl_assumed !== 1 ? "s" : ""} wrote to the cache without saying for how long; ` +
