@@ -14,6 +14,8 @@
     agent-tracer replay [--data replay/data] [--out _site]   the viewer's pages over recorded runs, as a static site
     agent-tracer replay --record-demo             record the demo's runs for the replay again, on a fixed clock
     agent-tracer import claude-code [PATH]        read Claude Code's sessions into the runs folder, priced, secrets masked
+    agent-tracer guard install [--usd 20]         guard every Claude Code session: limits, loops, subagent depth (asks first)
+    agent-tracer guard status                     what each guarded session has spent, and where the guard acted
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
 """
@@ -218,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "import":
         return coding.run(args, runs_folder(None))
+    if args.command in ("hook", "guard"):
+        return coding.run_guard(args)
     if args.command == "measure":
         return _measure(args)
     if args.command == "demo":
