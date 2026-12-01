@@ -74,3 +74,21 @@ refusals are marked in the transcript, so the viewer shows a stopped session as 
   tested with the documented hook JSON. The wording Claude Code puts around a hook's refusal in the transcript is not
   documented; the guard's own marker inside it is what the importer looks for.
 - A limit as "% of the 5-hour window" for plan users needs the plan's own usage figures; see the usage-limit explainer.
+
+## 3. Waste and loop verdicts, with what each cost
+
+**The gap.** Users do this forensics by hand: retry storms (~$3,140) and repeated file reads (~$1,610) in a $14,502
+month ([DEV, a vendor's post](https://dev.to/getburnd/i-lost-14502-to-claude-code-in-one-month-heres-the-autopsy-1n1n));
+a cache-lifetime regression proven from session JSONL ([#46829](https://github.com/anthropics/claude-code/issues/46829));
+cache expiry cost ([#66115](https://github.com/anthropics/claude-code/issues/66115)); hidden background calls making up
+22.7% of requests ([#86879](https://github.com/anthropics/claude-code/issues/86879)). Claude Code's own `/usage`
+recommendations cover its sessions only, in rows of 10% or more ([costs doc](https://code.claude.com/docs/en/costs.md)).
+
+**What agent-tracer does.** Each imported session is checked for retry storms, loops, repeated reads, idle cache
+expiry and many subagents; each finding says what it cost in tokens and dollars (estimates say "about"), under the
+run's verdict, in the index, in `agent-tracer show`, and across runs with `agent-tracer waste`.
+
+**Still open.**
+- Near-duplicate searches (47 greps in one session, per the same post) and hidden background calls (agent summaries,
+  #86879) are not looked for: the transcript does not mark background calls.
+- The thresholds (3 repeats, 10,000 tokens, 5 subagents) are judgements, not measured against real sessions.

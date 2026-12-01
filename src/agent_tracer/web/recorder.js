@@ -49,7 +49,8 @@ window.AgentTracerViews.run = (signal) => {
       ((v.children || []).length ? ` <span class="family">Subagents: ${v.children.map((c) => `<a href="${esc(runHref(c.trace_id))}">${esc(c.agent)} ${usd(c.cost)}</a>`).join(", ")}.</span>` : "");
     $(".verdict").innerHTML = esc(v.verdict) + family + (v.compared ? ` <small>${esc(v.compared)}</small>` : "") +
       (v.stand_in ? ` <small>Recorded with the offline demo's stand-in model: it is priced as ${esc(v.models.join(" and ") || "the model named")}, but no real model was called.</small>` : "") +
-      (problem ? ` <small class="problem">${esc(problem)}</small>` : "");
+      (problem ? ` <small class="problem">${esc(problem)}</small>` : "") +
+      ((v.findings || []).length ? `<ul class="findings">${v.findings.map((f) => `<li>${esc(f.text || "")}</li>`).join("")}</ul>` : "");
   }
 
   function sparkline() {

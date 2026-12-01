@@ -41,6 +41,7 @@ from .. import semconv as sc
 from ..costs import Reply, Tokens, cost
 from ..sums import add_up
 from .otlp import Double, Span, Trace, digest, span_id, trace_id
+from . import waste
 from .secrets import Masker
 
 SOURCE = "claude-code"
@@ -110,6 +111,7 @@ class Run:
     branch: str = ""
     links: dict[str, str] = field(default_factory=dict)  # a subagent's agent id -> the tool call id that started it
     guards: list[tuple[int, str, str, str]] = field(default_factory=list)  # where the guard acted: (time, action, limit, value)
+    findings: list[dict[str, Any]] = field(default_factory=list)  # waste and loops (waste.py)
     parent: Run | None = None
     agent_type: str = ""
     trace: str = ""
@@ -481,16 +483,25 @@ def to_traces(runs: list[Run], options: Options, stats: Imported) -> list[Trace]
     ordered = sorted(runs, key=lambda r: (_depth(r), r.first_ns or 0, r.key))
     traces = []
     unpriced: set[str] = set()
+    kept: list[Run] = []
     for r in ordered:
         if not r.calls and not r.prompts:
             continue
         masker = Masker() if options.content == "masked" else None
         t = _trace(r, options, masker, unpriced, stats)
         traces.append(t)
+        kept.append(r)
         stats.runs += 1
         stats.subagents += 0 if r.main else 1
         if masker:
             stats.secrets += masker.count
+    for r, t in zip(kept, traces):  # many subagents from one session: known once every run is priced
+        children = [c.spans[0] for c in traces if c.spans[0].attrs.get(PARENT_RUN) == t.trace]
+        many = waste.subagents([(c.start_ns, c.attrs.get(sc.RUN_COST_USD), c.attrs[sc.INPUT_TOKENS] + c.attrs[sc.OUTPUT_TOKENS]) for c in children])
+        found = r.findings + ([many] if many else [])
+        if found:
+            t.spans[0].attrs[sc.FINDINGS] = waste.as_attr(found)
+            t.spans[0].attrs[sc.WASTE_USD] = Double(waste.waste_usd(found))
     stats.unpriced = sorted(unpriced)
     stats.cost = round(add_up(s.attrs[sc.COST_USD] for t in traces for s in t.spans if sc.COST_USD in s.attrs), 8)
     stats.traces = traces
@@ -512,6 +523,8 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
     p_at = 0
     prompt: Prompt | None = None
     told: set[str] = set()
+    asked: list[waste.Call] = []  # for the waste and loops in it
+    used: list[waste.Tool] = []
     for n, (call, line_no) in enumerate(zip(r.calls, r.call_line), start=1):
         while p_at < len(prompts) and prompts[p_at][0] < line_no:
             prompt = prompts[p_at][1]
@@ -566,6 +579,7 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
             if parts:
                 a[sc.OUTPUT_MESSAGES] = json.dumps([{"role": "assistant", "parts": parts}], ensure_ascii=False)
         spans.append(Span(t, sid, root_id, f"chat {call.model}", start, max(call.last_ns, start), a))
+        asked.append(waste.Call(n, call.model, start, max(call.last_ns, start), inp + out, read, write, long, usd, utc_date(call.last_ns)))
         for b, at in call.blocks:
             if b.get("type") != "tool_use":
                 continue
@@ -576,14 +590,21 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
             ta: dict[str, Any] = {sc.OPERATION: sc.OP_EXECUTE_TOOL, sc.TOOL_NAME: name, sc.TOOL_CALL_ID: tid, sc.TOOL_TYPE: "function"}
             args = b.get("input")
             if options.content == "masked":
-                ta[sc.TOOL_ARGUMENTS] = json.dumps(_args(masker, args), ensure_ascii=False)
+                kept_args = _args(masker, args)
+                ta[sc.TOOL_ARGUMENTS] = json.dumps(kept_args, ensure_ascii=False)
+                key = json.dumps(kept_args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
             else:
-                ta[sc.TOOL_ARGUMENTS] = _hash(args)
+                kept_args = None
+                key = ta[sc.TOOL_ARGUMENTS] = _hash(args)
+            kept, chars = None, 0
             if res is not None:
                 text = _text_of(res.content)
-                ta[sc.TOOL_RESULT] = json.dumps(_masked(masker, text, RESULT_MAX), ensure_ascii=False) if options.content == "masked" else _hash(text)
+                chars = len(text)
+                kept = _masked(masker, text, RESULT_MAX) if options.content == "masked" else _hash(text)
+                ta[sc.TOOL_RESULT] = json.dumps(kept, ensure_ascii=False) if options.content == "masked" else kept
                 if res.is_error:
                     ta[sc.ERROR_TYPE] = "tool_error"
+            used.append(waste.Tool(n, name, key, kept_args, res is not None and res.is_error, kept, chars))
             linked = next((c for c, tool in r.links.items() if tool == tid), None)
             if linked is not None:
                 ta[CHILD_RUN] = trace_id(SOURCE, r.session, "agent", linked)
@@ -613,6 +634,7 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
     if r.parent is not None:
         ra[PARENT_RUN] = r.parent.trace
         ra[DEPTH] = _depth(r)
+    r.findings = waste.find(asked, used)
     root = Span(t, root_id, "", f"invoke_agent {r.agent_type}", first, last, ra)
     resource = {"service.name": SOURCE, SOURCE_ATTR: SOURCE, SOURCE_VERSION: r.version or None, BILLING_ATTR: options.billing,
                 SESSION_ID: r.session, PROJECT_DIR: r.cwd or None, REPO: repo or None, BRANCH: r.branch or None,

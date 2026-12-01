@@ -106,6 +106,8 @@ class RunView:
     parent: str = ""  # the trace id of the run that started this one (a subagent's session)
     children: list[dict[str, Any]] = field(default_factory=list)  # the runs this one started: trace_id, run_id, agent, cost
     ttl_assumed: int = 0  # model calls whose cache writes were not split by lifetime, priced at the 5-minute rate
+    findings: list[dict[str, Any]] = field(default_factory=list)  # waste and loops: kind, text, tokens, usd, steps
+    waste_usd: float = 0.0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), default=str)
@@ -158,6 +160,7 @@ class RunSummary:
     billing: str = ""  # who paid, for an imported session: plan, api, local or unknown
     parent: str = ""  # the trace id of the run that started this one (a subagent's session)
     depth: int = 0  # how many runs up its parent chain goes
+    waste_usd: float = 0.0  # what the waste and loops found in it cost, where priced (an imported coding agent's session)
 
     def matches(self, query: str) -> bool:
         """Every word must match. `customer:X`, `user:X`, `tag:X`, `day:YYYY-MM-DD` and `status:X` match that field
@@ -244,7 +247,7 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         unexplained_max=round(add_up(float(s.attrs.get(sc.UNEXPLAINED_MAX_USD, 0.0)) for s in calls), 8),
         source=str((resource or {}).get(sc.SOURCE) or ""),
         billing=str((resource or {}).get(sc.BILLING) or ("local" if calls and all(s.attrs.get(sc.COST_SOURCE) == "local" for s in calls) else "")),
-        parent=str(ra.get(sc.PARENT_RUN) or ""), depth=int(ra.get(sc.DEPTH) or 0),
+        parent=str(ra.get(sc.PARENT_RUN) or ""), depth=int(ra.get(sc.DEPTH) or 0), waste_usd=float(ra.get(sc.WASTE_USD) or 0.0),
     )
     summary.stop = _stop_words(summary, spans, guards)
     return summary
@@ -407,6 +410,7 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
         source=chosen.source, billing=chosen.billing, parent=chosen.parent,
         children=[{"trace_id": r.trace_id, "run_id": r.run_id, "agent": r.agent, "cost": r.cost} for r in runs if r.parent and r.parent == chosen.trace_id],
         ttl_assumed=sum(1 for s in mine if s.attrs.get(sc.OPERATION) in MODEL_OPS and s.attrs.get(sc.TTL_ASSUMED)),
+        findings=_findings(ra.get(sc.FINDINGS)), waste_usd=chosen.waste_usd,
     )
     quiet = ((time.time_ns() if now_ns is None else now_ns) - chosen.last_ns) / 1e9
     view.verdict = verdict(view, quiet)
@@ -416,6 +420,11 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
         if median > 0:
             view.compared = f"{view.cost / median:.1f}x the median of this agent's other {len(same_agent)} runs."
     return view
+
+
+def _findings(value: Any) -> list[dict[str, Any]]:
+    found = _json(value) if value else []
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
 
 
 def find_repeats(rows: list[Step], at_least: int = 3) -> list[Repeat]:
@@ -459,6 +468,8 @@ def _ago(seconds: float) -> str:
 
 
 SOURCES = {"claude-code": "Claude Code", "codex": "Codex"}
+WASTE_KINDS = {"retry_storm": "a retry storm", "loop": "a loop", "repeated_reads": "repeated reads", "idle_cache": "idle cache expiry",
+               "subagents": "many subagents"}
 HOOK_LIMITS = {"usd": "dollar limit", "tokens": "token limit", "steps": "limit on model calls"}  # the guard as a coding agent's hook
 BILLED = {  # how the dollars of an imported session are to be read, by who paid
     "plan": "; plan-billed, so that is the API-equivalent price, not a charge on the plan.",
@@ -530,6 +541,14 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
         n = len(v.children)
         more = _money(add_up(spent)) if all(c is not None for c in spent) else "an amount not all priced"
         text += f" {n} subagent{'s' if n != 1 else ''} spent {more} more, in {'its' if n == 1 else 'their'} own run{'s' if n != 1 else ''}."
+    if v.findings:
+        n, kinds = len(v.findings), []
+        for f in v.findings:
+            word = WASTE_KINDS.get(str(f.get("kind")), str(f.get("kind")))
+            if word not in kinds:
+                kinds.append(word)
+        text += (f" {n} waste pattern{'s' if n != 1 else ''} found" + (f", about {_money(v.waste_usd)}" if v.waste_usd else "")
+                 + f": {', '.join(kinds)}.")
     if v.ttl_assumed and v.cost is not None:
         text += (f" {v.ttl_assumed} model call{'s' if v.ttl_assumed != 1 else ''} wrote to the cache without saying for how long; "
                  "priced at the 5-minute rate, the cost may be low.")

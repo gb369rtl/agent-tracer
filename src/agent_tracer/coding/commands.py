@@ -51,6 +51,10 @@ def add(sub: argparse._SubParsersAction, runs_help: str) -> None:
                     help="who paid, which the transcripts do not say: plan (a Claude subscription), api (an API key), local, or unknown")
     im.add_argument("--user", default=None, help="who ran them (default: the user in each project's path)")
 
+    ws = sub.add_parser("waste", help="the waste and loops found in imported coding-agent sessions, added up by kind, with the worst runs")
+    ws.add_argument("runfile", type=Path, nargs="?", default=None, help=f"a run file or folder (default: {runs_help})")
+    ws.add_argument("--top", type=int, default=10, help="how many runs to list (default 10)")
+
     hk = sub.add_parser("hook", help="what the guard's Claude Code hooks run: one hook event on stdin, the decision on stdout")
     hk.add_argument("agent", choices=("claude-code",))
     _limit_flags(hk, hook.Limits())
@@ -128,6 +132,42 @@ def run_guard(args: argparse.Namespace) -> int:
             if d.get("credentials"):
                 line += f"  [{', '.join(d['credentials'])} set at start]"
             print(line)
+    return 0
+
+
+TABLE = {"retry_storm": "retry storms", "loop": "loops", "repeated_reads": "repeated reads", "idle_cache": "idle cache expiry",
+         "subagents": "many subagents"}
+
+
+def run_waste(args: argparse.Namespace, runs_dir: Path) -> int:
+    from ..runfiles import Folder
+    from ..runview import _findings, summaries
+    from ..sums import add_up
+    from .waste import money
+
+    folder = Folder(args.runfile if args.runfile is not None else runs_dir)
+    folder.refresh()
+    roots = {s.trace_id: s for s in folder.spans.values() if s.attrs.get("gen_ai.operation.name") == "invoke_agent"}
+    runs = [(r, _findings(roots[r.trace_id].attrs.get("agent_tracer.findings"))) for r in summaries(folder) if r.trace_id in roots]
+    found = [(r, f) for r, f in runs if f]
+    if not found:
+        print(f"No waste or loops found in {len(runs)} run{'s' if len(runs) != 1 else ''} in {folder.path}."
+              + ("" if any(r.source for r, _ in runs) else " They are looked for in imported coding-agent sessions: agent-tracer import claude-code."))
+        return 0
+    total = add_up(r.waste_usd for r, _ in found)
+    print(f"{len(found)} of {len(runs)} runs had waste or loops, about {money(total)} where priced.\n")
+    by: dict[str, list] = {}
+    for _, fs in found:
+        for f in fs:
+            by.setdefault(str(f.get("kind")), []).append(f)
+    for kind, fs in sorted(by.items(), key=lambda kv: -add_up(f["usd"] or 0.0 for f in kv[1])):
+        usd = add_up(f["usd"] or 0.0 for f in fs)
+        print(f"  {TABLE.get(kind, kind):<20} {len(fs):>4}  {money(usd):>10}  {sum(int(f.get('tokens') or 0) for f in fs):>12,} tokens")
+    print()
+    for r, fs in sorted(found, key=lambda x: -x[0].waste_usd)[: args.top]:
+        print(f"{r.run_id}  {r.agent}  {r.day}  about {money(r.waste_usd)}")
+        for f in fs:
+            print(f"  · {f.get('text', '')}")
     return 0
 
 

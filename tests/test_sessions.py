@@ -59,7 +59,7 @@ def test_one_response_written_over_several_lines_is_one_call(projects):
 def test_copies_replays_and_errors_are_not_counted_again(projects):
     stats = imported(projects)
     assert (stats.copies, stats.replays, stats.synthetic) == (1, 1, 1)
-    assert stats.model_calls == 8 + 4 + 10 + 2 + 6  # session A, its subagent, the resumed session B, session C, the guarded D
+    assert stats.model_calls == 8 + 4 + 10 + 2 + 6 + 2 + 7  # session A, its subagent, B (resumed), C, D (guarded), E and its 7 subagents
     b = run_of(stats, sample.SESSION_B)
     assert "msg_01A1shop" not in [s.attrs[sc.RESPONSE_ID] for s in calls(b)]  # the copy of A's first response
     assert b.spans[0].start_ns == cc.ns_of("2026-11-30T14:00:00.000Z")  # its copied history does not stretch it back to 09:00
@@ -121,7 +121,7 @@ def test_the_verdict_says_who_paid_and_never_shows_zero(projects, tmp_path, bill
     view = runview.view_of(folder, sample.SESSION_A)
     assert view.billing == billing and view.source == "claude-code"
     assert view.verdict.startswith("Claude Code session: 8 model calls for $0.3963 at API list prices; " + words)
-    assert view.verdict.endswith("1 subagent spent $0.0033 more, in its own run.")
+    assert "1 subagent spent $0.0033 more, in its own run." in view.verdict
     assert view.children == [{"trace_id": run_of(imported(projects), sample.AGENT).trace, "run_id": sample.AGENT, "agent": "Explore", "cost": 0.0033056}]
     runs = {r.run_id: r for r in runview.summaries(folder)}
     assert runs[sample.AGENT].parent == view.trace_id and runs[sample.AGENT].depth == 1
@@ -188,11 +188,11 @@ def test_content_can_be_left_out_altogether(projects, tmp_path):
 def test_importing_twice_gives_the_same_files(projects, tmp_path):
     first = {p.name: p.read_text() for p in cc.write_runs(imported(projects), tmp_path / "one")}
     second = {p.name: p.read_text() for p in cc.write_runs(imported(projects), tmp_path / "two")}
-    assert first == second and len(first) == 4
+    assert first == second and len(first) == 5
 
 
 def test_a_subagent_file_on_its_own_is_still_a_run(projects):
-    alone = [(n, t) for n, t in cc.discover(projects) if "subagents" in n]
+    alone = [(n, t) for n, t in cc.discover(projects) if sample.AGENT in n]
     stats = cc.import_texts(alone)
     assert stats.runs == 1 and stats.model_calls == 5  # without its parent, the replayed response cannot be told apart
     assert sc.PARENT_RUN not in stats.traces[0].spans[0].attrs
@@ -203,11 +203,11 @@ def test_the_import_command(projects, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("AGENT_TRACER_RUNS", str(tmp_path / "runs"))
     assert main(["import", "claude-code", "--billing", "plan"]) == 0
     out = capsys.readouterr().out
-    assert "4 sessions and 1 subagent run, 30 model calls, 25 tool calls" in out
-    assert "$0.5430 and more not priced (plan-billed: the API-equivalent price, not a charge)" in out
+    assert "5 sessions and 8 subagent runs, 39 model calls, 32 tool calls" in out
+    assert "$0.6120 and more not priced (plan-billed: the API-equivalent price, not a charge)" in out
     assert "Masked 6 secrets" in out and "claude-sonnet-4-5-20250929" in out
     written = sorted((tmp_path / "runs" / "claude-code").rglob("*.jsonl"))
-    assert [p.name for p in written] == sorted(f"{s}.jsonl" for s in (sample.SESSION_A, sample.SESSION_B, sample.SESSION_C, sample.SESSION_D))
+    assert [p.name for p in written] == sorted(f"{s}.jsonl" for s in (sample.SESSION_A, sample.SESSION_B, sample.SESSION_C, sample.SESSION_D, sample.SESSION_E))
     assert main(["show", str(tmp_path / "runs"), "--run", sample.SESSION_A[:8]]) == 0
     assert "plan-billed" in capsys.readouterr().out
 
@@ -273,3 +273,55 @@ def test_where_the_guard_acted_is_read_from_the_transcript(projects, tmp_path):
     assert view.verdict.startswith("Stopped by the guard after model call 6: Bash kept getting the same result for the same arguments, "
                                    "was refused once, and was asked for again. 6 model calls for $0.0305 at API list prices")
     assert [(r.guard_action, r.guard_value, r.step) for r in view.rows if r.kind == "guard"] == [("block", "Bash x4", 5), ("stop", "Bash x4", 6)]
+
+
+# ---- waste and loops ------------------------------------------------------------------------------------------
+def findings_of(stats, run_id):
+    root = run_of(stats, run_id).spans[0]
+    return json.loads(root.attrs.get(sc.FINDINGS, "[]")), root.attrs.get(sc.WASTE_USD)
+
+
+def test_waste_and_loops_are_found_and_priced(projects):
+    stats = imported(projects)
+    (idle,), usd = findings_of(stats, sample.SESSION_A)
+    assert idle["kind"] == "idle_cache" and idle["steps"] == [7] and idle["tokens"] == 21540
+    assert idle["usd"] == pytest.approx(21540 * (8.00 - 0.20) / 1e6, abs=1e-12) == usd  # rewritten at the 1-hour price, not read
+    assert idle["text"].startswith("Idle cache expiry: after 74 min with no call, model call 7 wrote 21,540 tokens back to the cache")
+    (storm, reads), usd = findings_of(stats, sample.SESSION_B)
+    assert storm["kind"] == "retry_storm" and storm["steps"] == [1, 3, 4, 6, 7]  # npm run build, five times, failing the same way
+    assert storm["usd"] == pytest.approx(sum(12 + 900 * 2.5 + (31000 + 1500 * i) * 0.1 + 75 * 10 for i in (1, 2, 3, 4)) / 1e6, abs=1e-12)
+    assert storm["text"] == "Retry storm: Bash `npm run build` failed 5 times; the 4 retries cost $0.0259 and 142,924 tokens."
+    assert reads["kind"] == "repeated_reads" and reads["steps"] == [5, 8] and reads["text"].startswith(
+        "Repeated reads: /home/dev/shop/src/cart/total.ts was read 3 times with nothing written to it in between")
+    many = findings_of(stats, sample.SESSION_E)[0][0]
+    assert many["kind"] == "subagents" and many["text"].startswith("Many subagents: 7 were started from this session; the 2 after the fifth cost")
+    assert findings_of(stats, sample.SESSION_C) == ([], None)
+
+
+def test_the_viewer_and_the_command_show_the_waste(projects, tmp_path, capsys):
+    cc.write_runs(imported(projects), tmp_path / "runs")
+    folder = Folder(tmp_path / "runs")
+    folder.refresh()
+    view = runview.view_of(folder, sample.SESSION_B)
+    assert view.verdict.endswith("2 waste patterns found, about $0.0261: a retry storm, repeated reads.")
+    assert {r.run_id: r.waste_usd for r in runview.summaries(folder)}[sample.SESSION_A] == pytest.approx(0.168012)
+    assert main(["show", str(tmp_path / "runs"), "--run", sample.SESSION_B[:8]]) == 0
+    assert "  · Retry storm: Bash `npm run build` failed 5 times" in capsys.readouterr().out
+    assert main(["waste", str(tmp_path / "runs")]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("4 of 13 runs had waste or loops, about $0.2222 where priced.")
+    assert "idle cache expiry" in out and "retry storms" in out and "many subagents" in out
+
+
+@needs_node
+def test_the_browser_viewer_shows_imported_sessions_as_python_does(projects, tmp_path, monkeypatch):
+    """The runs index, costs, timelines and sentences of imported sessions (subagents, the guard, waste) in both viewers."""
+    from test_live import browser_side, python_side, same
+
+    cc.write_runs(imported(projects, billing="plan"), tmp_path / "runs")
+    folder = Folder(tmp_path / "runs")
+    folder.refresh()
+    now = max(s.end_ns for s in folder.spans.values())
+    theirs = browser_side(tmp_path / "runs", now)
+    assert theirs.pop("torn") == []
+    same(python_side(tmp_path / "runs", now, monkeypatch), theirs)

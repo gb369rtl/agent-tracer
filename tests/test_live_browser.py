@@ -323,7 +323,7 @@ def test_the_sample_is_the_recordings_as_kept(site):
     files = json.loads(re.search(r'id="try-sample" data-files="([^"]+)"', page).group(1).replace("&quot;", '"'))
     assert len(files) == 8 and any(f.endswith(".gz") for f in files)
     made_up = json.loads(re.search(r'id="try-sample-cc" data-files="([^"]+)"', page).group(1).replace("&quot;", '"'))
-    assert len(made_up) == 5 and all(urlopen(site + f).read() for f in made_up)  # the Claude Code sample is built with the site
+    assert len(made_up) == 13 and all(urlopen(site + f).read() for f in made_up)  # the Claude Code sample is built with the site
     for f in files:
         body = urlopen(site + f).read()
         kept = ROOT / "replay" / "data" / f.removeprefix("sample/")
@@ -359,10 +359,10 @@ def test_claude_code_sessions_open_in_the_page_and_nothing_is_requested(site, br
     v = Visit(browser, site)
     page = v.page
     page.set_input_files("#try-files", [str(p) for p in sorted(sessions.rglob("*.jsonl"))])
-    shown = rows(page, 5)
-    assert shown[0] == sample.SESSION_B and set(shown) == {sample.SESSION_A, sample.SESSION_B, sample.SESSION_C, sample.SESSION_D, sample.AGENT}
+    shown = rows(page, 13)
+    assert shown[0] == sample.SESSION_B and {sample.SESSION_A, sample.SESSION_B, sample.SESSION_C, sample.SESSION_D, sample.SESSION_E, sample.AGENT} <= set(shown)
     assert shown.index(sample.AGENT) == shown.index(sample.SESSION_A) + 1  # the subagent under the session that started it
-    assert page.locator("tr.child td.c-run").inner_text().startswith("↳")
+    assert page.locator(f"tr.child:has(a:text-is('{sample.AGENT}')) td.c-run").inner_text().startswith("↳")
     assert "at API list prices in all" in page.locator(".verdict").inner_text()
     page.click(f"td.c-run a:text-is('{sample.SESSION_A}')")
     page.wait_for_selector(".ledger tbody tr")
@@ -380,14 +380,14 @@ def test_who_paid_relabels_what_is_open(site, browser, sessions):
     v = Visit(browser, site)
     page = v.page
     page.set_input_files("#try-files", [str(p) for p in sorted(sessions.rglob("*.jsonl"))])
-    rows(page, 5)
+    rows(page, 13)
     page.goto(site + "#try")
     page.wait_for_selector("#try-billing")
     page.select_option("#try-billing", "plan")
     page.wait_for_function("() => document.querySelector('.try-open .what').textContent.includes('plan-billed')")
     assert "Masked 6 secrets" in page.locator(".try-open").inner_text()
     page.click(".try-open .to-runs")
-    rows(page, 5)
+    rows(page, 13)
     assert set(page.eval_on_selector_all("abbr.billing", "els => els.map((e) => e.textContent)")) == {"plan"}
     assert v.after_load() == []
     v.check()
@@ -397,7 +397,7 @@ def test_the_sample_sessions_fetch_only_themselves(site, browser):
     v = Visit(browser, site)
     page = v.page
     page.click("#try-sample-cc")
-    assert len(rows(page, 5)) == 5 and page.url.endswith("#sample-cc/runs")
+    assert len(rows(page, 13)) == 13 and page.url.endswith("#sample-cc/runs")
     assert page.locator(".live-band .what").inner_text().startswith("The viewer, running in your browser, on made-up Claude Code sessions")
     fetched = [u.split("/agent-tracer/", 1)[1] for u in v.after_load()]
     assert fetched and all(u.startswith("sample/claude-code/projects/") for u in fetched), fetched
