@@ -109,6 +109,7 @@ class Run:
     cwd: str = ""
     branch: str = ""
     links: dict[str, str] = field(default_factory=dict)  # a subagent's agent id -> the tool call id that started it
+    guards: list[tuple[int, str, str, str]] = field(default_factory=list)  # where the guard acted: (time, action, limit, value)
     parent: Run | None = None
     agent_type: str = ""
     trace: str = ""
@@ -329,6 +330,8 @@ def read(files: list[tuple[str, str]]) -> tuple[list[Run], Imported]:
                 if not getattr(run, attr) and isinstance(line.get(name), str):
                     setattr(run, attr, line[name])
             kind, msg = line.get("type"), line.get("message")
+            if kind == "system" and isinstance(line.get("content"), str):
+                _guard(run, line["content"], ns)
             if not isinstance(msg, dict):
                 continue
             if kind == "assistant":
@@ -393,6 +396,7 @@ def _user(run: Run, line: dict[str, Any], msg: dict[str, Any], ns: int | None, i
             if isinstance(tid, str):
                 detail = line.get("toolUseResult")
                 run.results[tid] = Result(when, b.get("content"), b.get("is_error") is True, detail)
+                _guard(run, _text_of(b.get("content")), when)
                 if isinstance(detail, dict) and isinstance(detail.get("agentId"), str) and detail["agentId"]:
                     run.links[detail["agentId"]] = tid
         return
@@ -401,6 +405,18 @@ def _user(run: Run, line: dict[str, Any], msg: dict[str, Any], ns: int | None, i
     text = _text_of(content)
     if text.strip():
         run.prompts.append((i, Prompt(str(line.get("uuid") or f"line-{i}"), when, text)))
+
+
+GUARD = re.compile(r"\[agent-tracer guard: (block|stop) ([a-z_]+) ?([^\]]*)\]")
+
+
+def _guard(run: Run, text: str, ns: int | None) -> None:
+    """Where agent-tracer's guard (the Claude Code hook) refused a call or stopped the session: its refusals carry a marker,
+    which Claude Code keeps in the tool's result. A session is stopped once, however many times that is repeated."""
+    for action, limit, value in GUARD.findall(text):
+        if action == "stop" and any(g[1] == "stop" for g in run.guards):
+            continue
+        run.guards.append((ns if ns is not None else (run.last_ns or 0), action, limit, value.strip()))
 
 
 # ---- runs as spans ---------------------------------------------------------------------------------------
@@ -575,6 +591,11 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
             end = res.ns if res is not None and res.ns >= at else at
             spans.append(Span(t, span_id(t, "tool", tid or f"{call.key}:{len(spans)}"), sid, f"execute_tool {name}", at, end, ta,
                               error=res is not None and res.is_error))
+    guards: list[Span] = []  # first among spans that start at the same time: a refusal comes before the call that answers it
+    for at, action, limit, value in r.guards:
+        step = sum(1 for c in r.calls if c.first_ns <= at) or 1
+        guards.append(Span(t, span_id(t, "guard", str(at), action, limit), root_id, f"guard {limit}", at, at,
+                          {sc.GUARD_LIMIT: limit, sc.GUARD_ACTION: action, sc.GUARD_VALUE: value, sc.STEP: step}))
     stats.model_calls += len(r.calls)
     stats.tool_calls += tool_calls
     first = r.first_ns if r.first_ns is not None else 0
@@ -582,7 +603,8 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
     ra: dict[str, Any] = {sc.OPERATION: sc.OP_INVOKE_AGENT, sc.AGENT_NAME: r.agent_type, sc.RUN_ID: r.session if r.main else r.agent_id}
     if known:
         ra[sc.RUN_COST_USD] = Double(round(add_up(costs), 8))
-    ra.update({sc.COST_KNOWN: known, sc.RUN_STEPS: len(r.calls), sc.RUN_END_REASON: "completed", sc.INPUT_TOKENS: tokens_in,
+    stop = next((g for g in r.guards if g[1] == "stop"), None)
+    ra.update({sc.COST_KNOWN: known, sc.RUN_STEPS: len(r.calls), sc.RUN_END_REASON: f"stopped: {stop[2]}" if stop else "completed", sc.INPUT_TOKENS: tokens_in,
                sc.OUTPUT_TOKENS: tokens_out, PROMPTS: len(r.prompts)})
     if user:
         ra[sc.USER_ID] = user
@@ -595,7 +617,7 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
     resource = {"service.name": SOURCE, SOURCE_ATTR: SOURCE, SOURCE_VERSION: r.version or None, BILLING_ATTR: options.billing,
                 SESSION_ID: r.session, PROJECT_DIR: r.cwd or None, REPO: repo or None, BRANCH: r.branch or None,
                 SECRETS_MASKED: masker.count if masker else None, CONTENT_ATTR: options.content}
-    return Trace(t, resource, [root, *spans])
+    return Trace(t, resource, [root, *guards, *spans])
 
 
 def import_texts(files: list[tuple[str, str]], options: Options | None = None) -> Imported:

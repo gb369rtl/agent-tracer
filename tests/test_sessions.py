@@ -59,7 +59,7 @@ def test_one_response_written_over_several_lines_is_one_call(projects):
 def test_copies_replays_and_errors_are_not_counted_again(projects):
     stats = imported(projects)
     assert (stats.copies, stats.replays, stats.synthetic) == (1, 1, 1)
-    assert stats.model_calls == 8 + 4 + 10 + 2  # session A, its subagent, the resumed session B, session C
+    assert stats.model_calls == 8 + 4 + 10 + 2 + 6  # session A, its subagent, the resumed session B, session C, the guarded D
     b = run_of(stats, sample.SESSION_B)
     assert "msg_01A1shop" not in [s.attrs[sc.RESPONSE_ID] for s in calls(b)]  # the copy of A's first response
     assert b.spans[0].start_ns == cc.ns_of("2026-11-30T14:00:00.000Z")  # its copied history does not stretch it back to 09:00
@@ -188,7 +188,7 @@ def test_content_can_be_left_out_altogether(projects, tmp_path):
 def test_importing_twice_gives_the_same_files(projects, tmp_path):
     first = {p.name: p.read_text() for p in cc.write_runs(imported(projects), tmp_path / "one")}
     second = {p.name: p.read_text() for p in cc.write_runs(imported(projects), tmp_path / "two")}
-    assert first == second and len(first) == 3
+    assert first == second and len(first) == 4
 
 
 def test_a_subagent_file_on_its_own_is_still_a_run(projects):
@@ -203,11 +203,11 @@ def test_the_import_command(projects, tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("AGENT_TRACER_RUNS", str(tmp_path / "runs"))
     assert main(["import", "claude-code", "--billing", "plan"]) == 0
     out = capsys.readouterr().out
-    assert "3 sessions and 1 subagent run, 24 model calls, 19 tool calls" in out
-    assert "$0.5125 and more not priced (plan-billed: the API-equivalent price, not a charge)" in out
+    assert "4 sessions and 1 subagent run, 30 model calls, 25 tool calls" in out
+    assert "$0.5430 and more not priced (plan-billed: the API-equivalent price, not a charge)" in out
     assert "Masked 6 secrets" in out and "claude-sonnet-4-5-20250929" in out
     written = sorted((tmp_path / "runs" / "claude-code").rglob("*.jsonl"))
-    assert [p.name for p in written] == sorted(f"{s}.jsonl" for s in (sample.SESSION_A, sample.SESSION_B, sample.SESSION_C))
+    assert [p.name for p in written] == sorted(f"{s}.jsonl" for s in (sample.SESSION_A, sample.SESSION_B, sample.SESSION_C, sample.SESSION_D))
     assert main(["show", str(tmp_path / "runs"), "--run", sample.SESSION_A[:8]]) == 0
     assert "plan-billed" in capsys.readouterr().out
 
@@ -259,3 +259,17 @@ def test_the_browser_imports_as_the_command_does(projects, tmp_path, flags, opti
     for key, value in stats.summary().items():
         assert theirs[key] == value, key
     assert {s for _, s in theirs["sniffed"]} == {"claude-code"}
+
+
+def test_where_the_guard_acted_is_read_from_the_transcript(projects, tmp_path):
+    """The guard's refusals carry a marker Claude Code keeps in the tool's result: the session shows as stopped, and why."""
+    cc.write_runs(imported(projects), tmp_path / "runs")
+    folder = Folder(tmp_path / "runs")
+    folder.refresh()
+    runs = {r.run_id: r for r in runview.summaries(folder)}
+    d = runs[sample.SESSION_D]
+    assert (d.status, d.stop, d.model_calls) == ("stopped", "loop: Bash ×4", 6)
+    view = runview.view_of(folder, sample.SESSION_D)
+    assert view.verdict.startswith("Stopped by the guard after model call 6: Bash kept getting the same result for the same arguments, "
+                                   "was refused once, and was asked for again. 6 model calls for $0.0305 at API list prices")
+    assert [(r.guard_action, r.guard_value, r.step) for r in view.rows if r.kind == "guard"] == [("block", "Bash x4", 5), ("stop", "Bash x4", 6)]

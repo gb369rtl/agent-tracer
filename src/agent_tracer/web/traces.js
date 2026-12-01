@@ -522,6 +522,7 @@
   }
 
   const SOURCES = { "claude-code": "Claude Code", codex: "Codex" };
+  const HOOK_LIMITS = { usd: "dollar limit", tokens: "token limit", steps: "limit on model calls" };  // the guard as a coding agent's hook
   const BILLED = {  // how the dollars of an imported session are to be read, by who paid
     plan: "; plan-billed, so that is the API-equivalent price, not a charge on the plan.",
     api: "; billed to an API key.",
@@ -548,6 +549,14 @@
     } else if (reason === "completed") {
       const share = truthy(v.budget_usd) && v.cost != null ? ` (${percent(v.cost / v.budget_usd)} of the $${fixed(v.budget_usd, 2)} budget)` : "";
       text = `Completed in ${pyStr(v.steps)} model calls for ${money(v.cost)}${share}.`;
+    } else if (reason.startsWith("stopped") && lastGuard && v.source) {
+      const limit = pyStr(lastGuard.guard_limit), value = pyStr(lastGuard.guard_value);
+      if (limit === "repeated_calls") {
+        text = `Stopped by the guard after model call ${lastGuard.step}: ${value.split(" x")[0]} kept getting the same result for the same ` +
+          "arguments, was refused once, and was asked for again.";
+      } else text = `Stopped by the guard after model call ${lastGuard.step}: the session reached its ${at(HOOK_LIMITS, limit, limit + " limit")} (${value}).`;
+      text += v.cost != null ? ` ${pyStr(v.steps)} model calls for ${money(v.cost)} at API list prices` : ` ${pyStr(v.steps)} model calls`;
+      text += at(BILLED, v.billing, BILLED.unknown);
     } else if (reason.startsWith("stopped") && lastGuard) {
       const limit = pyStr(lastGuard.guard_limit), value = pyStr(lastGuard.guard_value), after = `after model call ${lastGuard.step}`;
       if (limit === "usd" && value === "unknown") text = `Stopped by the guard ${after}: the model has no price, so a dollar limit cannot be enforced.`;

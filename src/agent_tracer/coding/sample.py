@@ -26,6 +26,7 @@ VERSION = "2.1.330"
 SESSION_A = "5f2c1e9a-3b7d-4c8e-9a1f-0d2b6e4c8a17"
 SESSION_B = "9c4b7a12-6e3f-4d21-8b5a-2f7e9c1d3a64"
 SESSION_C = "e1d8f4b2-7a5c-4e93-b6d0-3c9a2f8e1b75"
+SESSION_D = "b7e3a9d1-2c4f-4b8a-9e6d-5f1a3c7b9d20"
 AGENT = "a3f9c2e1b7d04a68"
 DAY = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
 
@@ -256,10 +257,37 @@ def session_c(root: Path) -> Path:
     return path
 
 
+FLAKY = "FAIL tests/checkout.test.ts\n  checkout › applies the discount\n    expected 90 to equal 81\nTests: 1 failed, 11 passed"
+DENIED = "Hook PreToolUse:Bash denied this tool call: "  # the wording around a hook's reason is Claude Code's; the guard's marker is inside it
+
+
+def session_d(root: Path) -> Path:
+    """A session the guard stopped: the same failing test run four times, refused once, asked for again, stopped."""
+    w = _Writer(SESSION_D, "fix/flaky-checkout")
+    t = DAY + timedelta(hours=2)
+    w.prompt(t, "The checkout test is flaky. Make it pass.")
+    t += timedelta(seconds=3)
+    block = ("[agent-tracer guard: block repeated_calls Bash x4] This exact Bash call has run 4 times in a row with the same result. "
+             "agent-tracer's guard refused it this once; try something different. Asking for it again stops the session.")
+    stop = ("[agent-tracer guard: stop repeated_calls Bash x4] The same Bash call kept getting the same result, was refused once, and was "
+            f"asked for again, so agent-tracer's guard stopped this session. Start a new one, or: agent-tracer guard reset {SESSION_D}")
+    for i in range(6):
+        tid = f"toolu_01D{i}"
+        w.response(t, f"msg_01K{i}shop", f"req_011K{i}shop", SONNET, _usage(6, write_5m=700, read=24000 + 900 * i, out=70),
+                   [_tool(tid, "Bash", command="npm test -- checkout", description="Run the checkout tests")])
+        w.result(t + timedelta(seconds=5 if i < 4 else 0.1), tid, FLAKY if i < 4 else DENIED + (block if i == 4 else stop), is_error=True)
+        t += timedelta(seconds=9)
+    line = w._base("system", t)
+    line.update({"subtype": "informational", "content": stop, "level": "warning"})
+    w.raw(line)
+    return w.write(root / PROJECT_DIR / f"{SESSION_D}.jsonl")
+
+
 def write(root: str | Path) -> list[Path]:
     """Write the sample sessions under `root` as Claude Code's `projects` folder holds them; return the files."""
     root = Path(root)
     files = session_a(root)
     files.append(session_b(root))
     files.append(session_c(root))
+    files.append(session_d(root))
     return files

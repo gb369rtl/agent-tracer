@@ -459,6 +459,7 @@ def _ago(seconds: float) -> str:
 
 
 SOURCES = {"claude-code": "Claude Code", "codex": "Codex"}
+HOOK_LIMITS = {"usd": "dollar limit", "tokens": "token limit", "steps": "limit on model calls"}  # the guard as a coding agent's hook
 BILLED = {  # how the dollars of an imported session are to be read, by who paid
     "plan": "; plan-billed, so that is the API-equivalent price, not a charge on the plan.",
     "api": "; billed to an API key.",
@@ -486,6 +487,15 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
     elif reason == "completed":
         share = f" ({v.cost / v.budget_usd:.0%} of the ${v.budget_usd:.2f} budget)" if v.budget_usd and v.cost is not None else ""
         text = f"Completed in {v.steps} model calls for {_money(v.cost)}{share}."
+    elif reason.startswith("stopped") and last_guard is not None and v.source:
+        limit, value = last_guard.guard_limit, last_guard.guard_value
+        if limit == "repeated_calls":
+            text = (f"Stopped by the guard after model call {last_guard.step}: {value.split(' x')[0]} kept getting the same result for the same "
+                    "arguments, was refused once, and was asked for again.")
+        else:
+            text = f"Stopped by the guard after model call {last_guard.step}: the session reached its {HOOK_LIMITS.get(limit, limit + ' limit')} ({value})."
+        text += f" {v.steps} model calls for {_money(v.cost)} at API list prices" if v.cost is not None else f" {v.steps} model calls"
+        text += BILLED.get(v.billing, BILLED["unknown"])
     elif reason.startswith("stopped") and last_guard is not None:
         limit, value = last_guard.guard_limit, last_guard.guard_value
         after = f"after model call {last_guard.step}"
