@@ -22,6 +22,8 @@
     GUARD_ACTION: "agent_tracer.guard.action", GUARD_VALUE: "agent_tracer.guard.value", GUARD_KEY: "agent_tracer.guard.key",
     GUARD_LIMIT_USD: "agent_tracer.guard.limit_usd", GUARD_PERIOD: "agent_tracer.guard.period", RESERVED_USD: "agent_tracer.guard.reserved.usd",
     STATE_DIFF: "agent_tracer.state.diff", STEP: "agent_tracer.step", STAND_IN: "agent_tracer.stand_in",
+    SOURCE: "agent_tracer.source", BILLING: "agent_tracer.billing", PARENT_RUN: "agent_tracer.run.parent", DEPTH: "agent_tracer.run.depth",
+    TTL_ASSUMED: "agent_tracer.cost.ttl_assumed",
   };
   const MODEL_OPS = [SC.OP_CHAT, SC.OP_GENERATE_CONTENT];
   const SHARED_LIMITS = ["customer", "user", "day", "month"];
@@ -330,6 +332,9 @@
       user, customer, tags, day: utcDay(start),
       unexplained_tokens: calls.reduce((n, s) => n + toInt(at(s.attrs, SC.UNEXPLAINED_TOKENS, 0)), 0),
       unexplained_max: round(fsum(calls.map((s) => float(at(s.attrs, SC.UNEXPLAINED_MAX_USD, 0)))), 8),
+      source: truthy(at(resource || {}, SC.SOURCE, null)) ? pyStr(resource[SC.SOURCE]) : "",
+      billing: truthy(at(resource || {}, SC.BILLING, null)) ? pyStr(resource[SC.BILLING]) : "",
+      parent: truthy(ra[SC.PARENT_RUN]) ? pyStr(ra[SC.PARENT_RUN]) : "", depth: truthy(ra[SC.DEPTH]) ? toInt(ra[SC.DEPTH]) : 0,
     };
     r.stop = stopWords(r, spans, guards);
     return r;
@@ -468,6 +473,9 @@
       budget_usd: chosen.budget_usd, budget_steps: chosen.budget_steps, steps: at(ra, SC.RUN_STEPS, step), models, rows, repeats: findRepeats(rows),
       verdict: "", compared: "", started_ns: Number(t0), status: chosen.status, stop: chosen.stop, stand_in: chosen.stand_in,
       unexplained_tokens: chosen.unexplained_tokens, unexplained_max: chosen.unexplained_max, user: chosen.user, customer: chosen.customer, tags: chosen.tags,
+      source: chosen.source, billing: chosen.billing, parent: chosen.parent,
+      children: runs.filter((r) => r.parent && r.parent === chosen.trace_id).map((r) => ({ trace_id: r.trace_id, run_id: r.run_id, agent: r.agent, cost: r.cost })),
+      ttl_assumed: mine.filter((s) => MODEL_OPS.includes(s.attrs[SC.OPERATION]) && truthy(s.attrs[SC.TTL_ASSUMED])).length,
     };
     const quiet = Number(nowNs - chosen.last_ns) / 1e9;
     view.verdict = verdict(view, quiet);
@@ -512,6 +520,14 @@
     return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} days`;
   }
 
+  const SOURCES = { "claude-code": "Claude Code", codex: "Codex" };
+  const BILLED = {  // how the dollars of an imported session are to be read, by who paid
+    plan: "; plan-billed, so that is the API-equivalent price, not a charge on the plan.",
+    api: "; billed to an API key.",
+    local: "; a local model, no API cost.",
+    unknown: "; which credential paid (a plan or an API key) was not recorded.",
+  };
+
   // the run in one plain sentence: how it ended, and why
   function verdict(v, quiet = 0) {
     const lastGuard = [...v.rows].reverse().find((r) => r.kind === "guard" && r.guard_action === "stop") || null;
@@ -522,7 +538,11 @@
       text = `No end was recorded, and nothing new has been written for ${ago(quiet)}: the process most likely stopped ` +
         `before the run ended. ${v.rows.length} steps were recorded.`;
     } else if (!v.finished) text = `Still running, or the process stopped before the run ended: ${v.rows.length} steps recorded so far.`;
-    else if (reason === "completed") {
+    else if (reason === "completed" && v.source) {
+      text = `${at(SOURCES, v.source, v.source)} ${v.parent ? "subagent (" + v.agent + ")" : "session"}: ${pyStr(v.steps)} model calls`;
+      text += v.cost != null ? ` for ${money(v.cost)} at API list prices` : "";
+      text += at(BILLED, v.billing, BILLED.unknown);
+    } else if (reason === "completed") {
       const share = truthy(v.budget_usd) && v.cost != null ? ` (${percent(v.cost / v.budget_usd)} of the $${fixed(v.budget_usd, 2)} budget)` : "";
       text = `Completed in ${pyStr(v.steps)} model calls for ${money(v.cost)}${share}.`;
     } else if (reason.startsWith("stopped") && lastGuard) {
@@ -547,6 +567,15 @@
       const i = reason.indexOf(": ");
       text = `Ended with an error (${i < 0 ? reason : reason.slice(i + 2)})${where}.`;
     } else text = `Ended: ${reason}.`;
+    if (v.source && v.children.length) {
+      const spent = v.children.map((c) => c.cost), n = v.children.length;
+      const more = spent.every((c) => c != null) ? money(fsum(spent)) : "an amount not all priced";
+      text += ` ${n} subagent${n !== 1 ? "s" : ""} spent ${more} more, in ${n === 1 ? "its" : "their"} own run${n !== 1 ? "s" : ""}.`;
+    }
+    if (v.ttl_assumed && v.cost != null) {
+      text += ` ${v.ttl_assumed} model call${v.ttl_assumed !== 1 ? "s" : ""} wrote to the cache without saying for how long; ` +
+        "priced at the 5-minute rate, the cost may be low.";
+    }
     if (downgrade) {
       const to = pyStr(downgrade.guard_action).replace(/^downgrade to /, "").split(":");
       text += ` Moved to ${to[to.length - 1]} after model call ${downgrade.step}.`;

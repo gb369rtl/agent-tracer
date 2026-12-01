@@ -13,6 +13,7 @@
     agent-tracer measure overhead|runaways|lost-spans|all [--out results/]   the Stage 7 measurements
     agent-tracer replay [--data replay/data] [--out _site]   the viewer's pages over recorded runs, as a static site
     agent-tracer replay --record-demo             record the demo's runs for the replay again, on a fixed clock
+    agent-tracer import claude-code [PATH]        read Claude Code's sessions into the runs folder, priced, secrets masked
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
 """
@@ -209,8 +210,13 @@ def main(argv: list[str] | None = None) -> int:
         if name == "case":
             s.add_argument("--case", required=True)
             s.add_argument("--cases", default="cases/")
+    from .coding import commands as coding
+
+    coding.add(sub, f"${RUNS_ENV} or {DEFAULT_RUNS}")
     args = p.parse_args(argv)
 
+    if args.command == "import":
+        return coding.run(args, runs_folder(None))
     if args.command == "measure":
         return _measure(args)
     if args.command == "demo":

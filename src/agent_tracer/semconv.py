@@ -109,3 +109,22 @@ RESERVED_INPUT_TOKENS = "agent_tracer.guard.reserved.input_tokens"
 STATE_DIFF = "agent_tracer.state.diff"
 STEP = "agent_tracer.step"
 STAND_IN = "agent_tracer.stand_in"  # resource attribute: the runs were recorded with a scripted stand-in model, not a real one
+
+# coding-agent sessions imported as runs (agent_tracer.coding)
+SOURCE = "agent_tracer.source"  # resource: claude-code | codex, for a session read from a coding agent's transcript
+SOURCE_VERSION = "agent_tracer.source.version"  # resource: the coding agent's version
+BILLING = "agent_tracer.billing"  # resource and model calls: plan | api | local | unknown: who paid
+SESSION_ID = "agent_tracer.session.id"  # resource: the coding agent's own session id
+PROJECT_DIR = "agent_tracer.project.dir"  # resource: the folder the session ran in
+REPO = "vcs.repository.name"  # resource, OpenTelemetry's VCS name (Development)
+BRANCH = "vcs.ref.head.name"  # resource
+SECRETS_MASKED = "agent_tracer.masked.secrets"  # resource: how many secrets were masked on import
+CONTENT = "agent_tracer.content"  # resource: masked | none
+CACHE_WRITE_1H = "agent_tracer.usage.cache_write_1h.input_tokens"  # the part of the cache writes kept for an hour
+TTL_ASSUMED = "agent_tracer.cost.ttl_assumed"  # a model call whose cache writes were not split by lifetime: the one assumed
+FAST = "agent_tracer.request.fast"
+PROMPT_ID = "agent_tracer.prompt.id"  # model calls: the prompt (the person's message) they answer
+PARENT_RUN = "agent_tracer.run.parent"  # run: the trace id of the run that started it (a subagent's parent)
+DEPTH = "agent_tracer.run.depth"  # run: how many runs up its parent chain goes
+CHILD_RUN = "agent_tracer.child.trace_id"  # tool call: the run it started (the Agent tool's subagent)
+PROMPTS = "agent_tracer.run.prompts"  # run: the prompts in it
