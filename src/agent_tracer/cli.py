@@ -17,6 +17,7 @@
     agent-tracer guard install [--usd 20]         guard every Claude Code session: limits, loops, subagent depth (asks first)
     agent-tracer guard status                     what each guarded session has spent, and where the guard acted
     agent-tracer waste [RUNS]                     retry storms, loops, repeated reads, idle cache expiry, subagents: what each cost
+    agent-tracer limits [RUNS]                    each prompt's share of its plan's 5-hour window and week; days that cost more
 
 RUNFILE is an OTLP JSON Lines file written by JsonLinesExporter, or a directory of them.
 """
@@ -227,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
         return coding.run_guard(args)
     if args.command == "waste":
         return coding.run_waste(args, runs_folder(None))
+    if args.command in ("limits", "statusline"):
+        return coding.run_limits(args, runs_folder(None))
     if args.command == "measure":
         return _measure(args)
     if args.command == "demo":

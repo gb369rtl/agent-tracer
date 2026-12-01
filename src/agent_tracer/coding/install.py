@@ -22,6 +22,7 @@ from .hook import EVENTS, Limits
 
 SCOPES = ("user", "project", "local")
 OURS = "agent_tracer hook claude-code"
+STATUS = "agent_tracer statusline"
 TIMEOUT = 10  # seconds: the hook reads only what was appended to the transcript since its last call
 
 
@@ -33,8 +34,8 @@ def settings_path(scope: str, cwd: Path | None = None) -> Path:
     return cwd / ".claude" / ("settings.json" if scope == "project" else "settings.local.json")
 
 
-def command(limits: Limits, python: str | None = None) -> str:
-    argv = [python or sys.executable, "-m", "agent_tracer", "hook", "claude-code", *limits.args()]
+def command(limits: Limits | None, python: str | None = None) -> str:
+    argv = [python or sys.executable, "-m", "agent_tracer", *(["hook", "claude-code", *limits.args()] if limits else ["statusline"])]
     return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
 
 
@@ -51,6 +52,9 @@ def _is_ours(handler: Any) -> bool:
 def without(settings: dict[str, Any]) -> dict[str, Any]:
     """The settings with the guard's hooks taken out (and any group or event left empty by that)."""
     out = json.loads(json.dumps(settings))
+    line = out.get("statusLine")
+    if isinstance(line, dict) and STATUS in str(line.get("command", "")):
+        del out["statusLine"]
     hooks = out.get("hooks")
     if not isinstance(hooks, dict):
         return out
@@ -74,9 +78,12 @@ def without(settings: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def with_guard(settings: dict[str, Any], limits: Limits, python: str | None = None) -> dict[str, Any]:
-    """The settings with the guard's hooks in, replacing any it had before (so installing twice changes only the limits)."""
+def with_guard(settings: dict[str, Any], limits: Limits, python: str | None = None, statusline: bool = False) -> dict[str, Any]:
+    """The settings with the guard's hooks in, replacing any it had before (so installing twice changes only the limits);
+    with `statusline`, also agent-tracer's status line, unless the user has one of their own."""
     out = without(settings)
+    if statusline and "statusLine" not in out:
+        out["statusLine"] = {"type": "command", "command": command(None, python)}
     hooks = out.setdefault("hooks", {})
     handler = {"type": "command", "command": command(limits, python), "timeout": TIMEOUT}
     for event in EVENTS:

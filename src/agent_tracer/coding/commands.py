@@ -55,6 +55,14 @@ def add(sub: argparse._SubParsersAction, runs_help: str) -> None:
     ws.add_argument("runfile", type=Path, nargs="?", default=None, help=f"a run file or folder (default: {runs_help})")
     ws.add_argument("--top", type=int, default=10, help="how many runs to list (default 10)")
 
+    li = sub.add_parser("limits", help="how a plan's usage limits were used: each prompt's share of its 5-hour window and week, days that cost more")
+    li.add_argument("runfile", type=Path, nargs="?", default=None, help=f"a run file or folder (default: {runs_help})")
+    li.add_argument("--snapshots", type=Path, default=None,
+                    help="the status line's record of the plan's own figures (default: rate-limits.jsonl in the guard's state folder, if there)")
+    li.add_argument("--windows", type=int, default=10, help="how many of the latest 5-hour windows to list (default 10)")
+    st = sub.add_parser("statusline", help="Claude Code's status line: records the plan's 5-hour and weekly figures for `limits`, prints a short line")
+    st.add_argument("--then", default=None, help="run your own status line command with the same input and print its line instead")
+
     hk = sub.add_parser("hook", help="what the guard's Claude Code hooks run: one hook event on stdin, the decision on stdout")
     hk.add_argument("agent", choices=("claude-code",))
     _limit_flags(hk, hook.Limits())
@@ -65,6 +73,8 @@ def add(sub: argparse._SubParsersAction, runs_help: str) -> None:
     gi.add_argument("--scope", choices=install.SCOPES, default="user",
                     help="user: ~/.claude/settings.json (every session; the default); project: .claude/settings.json; local: .claude/settings.local.json")
     _limit_flags(gi, hook.Limits(usd=20.0))
+    gi.add_argument("--statusline", action="store_true",
+                    help="also make agent-tracer Claude Code's status line, to record the plan's 5-hour and weekly figures for `agent-tracer limits`")
     gi.add_argument("--yes", action="store_true", help="write it without asking")
     gu = gs.add_parser("uninstall", help="take the guard's hooks out of a Claude Code settings file (shows the change, asks first)")
     gu.add_argument("--scope", choices=install.SCOPES, default="user")
@@ -92,7 +102,15 @@ def run_guard(args: argparse.Namespace) -> int:
               + (f", cap subagent nesting at {limits.depth}" if limits.depth else "")
               + (", and warn when an API key in the environment can bill a session" if limits.warn_api_key else "") + ".")
         print(f"These hooks go in {path} ({args.scope} settings):\n")
-        done = install.change(path, lambda s: install.with_guard(s, limits), yes=args.yes)
+        try:
+            current = install.read(path) or {}
+        except (ValueError, OSError):
+            current = {}
+        theirs = current.get("statusLine") if isinstance(current.get("statusLine"), dict) else None
+        if args.statusline and theirs and install.STATUS not in str(theirs.get("command", "")):
+            print(f"You have a status line of your own, which is kept. To record the plan's figures as well, change its command to:\n"
+                  f"  {install.command(None)} --then {json.dumps(str(theirs.get('command', '')))}\n")
+        done = install.change(path, lambda s: install.with_guard(s, limits, statusline=args.statusline), yes=args.yes)
         if done == 0:
             print("New sessions are guarded; a session already open picks the hooks up when restarted. "
                   "See what each has spent: agent-tracer guard status. Remove it: agent-tracer guard uninstall"
@@ -139,6 +157,53 @@ TABLE = {"retry_storm": "retry storms", "loop": "loops", "repeated_reads": "repe
          "subagents": "many subagents"}
 
 
+def run_limits(args: argparse.Namespace, runs_dir: Path) -> int:
+    from .. import planuse
+    from ..runfiles import Folder
+    from ..runview import summaries
+    from . import statusline
+    from .waste import money
+
+    if args.command == "statusline":
+        return statusline.main(args.then)
+    folder = Folder(args.runfile if args.runfile is not None else runs_dir)
+    folder.refresh()
+    runs = summaries(folder)
+    traces = folder.traces()
+    p = planuse.explain(runs, traces)
+    if not p["windows"]:
+        print(f"No coding-agent sessions on a plan (or with billing not recorded) in {folder.path}. Import them first: agent-tracer import claude-code")
+        return 1
+    print(f"{p['runs']} coding-agent runs not billed to an API key. {p['note']}\n")
+    import time as _time
+
+    for w in list(reversed(p["windows"]))[: args.windows]:
+        start = _time.strftime("%d %b %H:%M", _time.localtime(w["start_ms"] / 1000))
+        week = f", {w['week_share'] * 100:.0f}% of its week" if w["week_share"] is not None else ""
+        print(f"{start} + 5 h: {money(w['usd'])} API-equivalent, {w['tokens']:,} tokens, {w['prompts']} prompt{'s' if w['prompts'] != 1 else ''}{week}")
+        for t in w["top"]:
+            share = f"{t['share'] * 100:.0f}%" if t["share"] is not None else "?"
+            print(f"  {share:>4}  {money(t['usd'])}  {t['prompt'] or '(no prompt text kept)'}  [{t['run_id'][:8]}]")
+    print()
+    print("day (UTC)    prompts  API-equivalent  per prompt  cache writes")
+    for d in p["days"]:
+        flag = f"  <- {'; '.join(f['text'] for f in d['flags'])}" if d["flags"] else ""
+        print(f"{d['day']}  {d['prompts']:>7}  {money(d['usd']):>14}  {money(d['usd_per_prompt']):>10}  {d['write_share'] * 100:>11.0f}%{flag}")
+    snaps_path = args.snapshots or (hook.state_dir() / statusline.LOG)
+    snaps = statusline.snapshots(snaps_path)
+    if snaps:
+        use = planuse.window_use(runs, traces, snaps)
+        print(f"\nWith the plan's own figures ({len(snaps)} records from the status line, {snaps_path}):")
+        print("day (UTC)    windows  % of 5-hour windows  API-equivalent  % per dollar")
+        for d in use:
+            per = f"{d['per_dollar']:.1f}" if d["per_dollar"] is not None else "?"
+            print(f"{d['day']}  {d['windows']:>7}  {d['used_percentage']:>19.1f}  {money(d['usd']):>14}  {per:>12}" + (f"  <- {d['flag']}" if d["flag"] else ""))
+    else:
+        print(f"\nFor the plan's own figures (% of each 5-hour window), use `agent-tracer statusline` as Claude Code's status line; "
+              f"its record goes to {snaps_path}.")
+    return 0
+
+
 def run_waste(args: argparse.Namespace, runs_dir: Path) -> int:
     from ..runfiles import Folder
     from ..runview import _findings, summaries
@@ -183,7 +248,10 @@ def run(args: argparse.Namespace, runs_dir: Path) -> int:
             print(f"{root} does not exist")
             return 1
         files += [(f"{i}/{name}" if len(roots) > 1 else name, text) for name, text in claude_code.discover(root)]
-    stats = claude_code.import_texts(files, claude_code.Options(content=args.content, billing=args.billing, user=args.user))
+    from .statusline import plan_sessions
+
+    plans = plan_sessions() if args.billing == "unknown" else set()
+    stats = claude_code.import_texts(files, claude_code.Options(content=args.content, billing=args.billing, user=args.user, plan_sessions=plans))
     out = args.out if args.out is not None else runs_dir / "claude-code"
     written = claude_code.write_runs(stats, out)
     s = stats
@@ -194,6 +262,8 @@ def run(args: argparse.Namespace, runs_dir: Path) -> int:
     billing = {"plan": " (plan-billed: the API-equivalent price, not a charge)", "api": " (billed to an API key)",
                "local": " (local model, no API cost)", "unknown": " (API-equivalent; which credential paid is not in the transcripts: --billing)"}[args.billing]
     print(f"Cost at API list prices: {priced}{billing}.")
+    if plans:
+        print(f"Sessions the status line saw on a plan are labelled plan-billed ({len(plans)} known).")
     print(f"Counted once: {s.copies} response{'s' if s.copies != 1 else ''} copied into a later session's file, {s.replays} replayed in a "
           f"subagent's file; {s.synthetic} error or interruption line{'s' if s.synthetic != 1 else ''} with no usage skipped.")
     if s.unpriced:
