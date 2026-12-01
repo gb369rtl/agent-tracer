@@ -44,7 +44,10 @@ window.AgentTracerViews.run = (signal) => {
       (v.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in model</span>`
         : replay ? `<span class="real" title="${esc(replay.real_title)}">real model</span>` : "") +
       `<span class="spark" title="Input tokens per model call; the shaded part was read from cache">input per call ${sparkline()}</span>`;
-    $(".verdict").innerHTML = esc(v.verdict) + (v.compared ? ` <small>${esc(v.compared)}</small>` : "") +
+    const runHref = (trace) => window.LOCAL ? window.LOCAL.href(`run/${trace}`) : `${trace}${replay ? ".html" : ""}`;
+    const family = (v.parent ? ` <a class="family" href="${esc(runHref(v.parent))}">&uarr; the session that started it</a>` : "") +
+      ((v.children || []).length ? ` <span class="family">Subagents: ${v.children.map((c) => `<a href="${esc(runHref(c.trace_id))}">${esc(c.agent)} ${usd(c.cost)}</a>`).join(", ")}.</span>` : "");
+    $(".verdict").innerHTML = esc(v.verdict) + family + (v.compared ? ` <small>${esc(v.compared)}</small>` : "") +
       (v.stand_in ? ` <small>Recorded with the offline demo's stand-in model: it is priced as ${esc(v.models.join(" and ") || "the model named")}, but no real model was called.</small>` : "") +
       (problem ? ` <small class="problem">${esc(problem)}</small>` : "");
   }

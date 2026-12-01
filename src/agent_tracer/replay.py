@@ -398,6 +398,13 @@ def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
             sample.append(rel.as_posix())
         if budgets.exists():
             shutil.copyfile(budgets, out / "sample" / "budgets.json")
+        # what the in-browser importer needs, loaded with the page; and made-up Claude Code sessions to try it on
+        from .coding import sample as cc_sample
+        from .coding import tables_js
+
+        (out / "static" / "tables.js").write_text(tables_js(), encoding="utf-8")
+        cc_root = out / "sample" / "claude-code" / "projects"
+        cc_files = [p.relative_to(out).as_posix() for p in cc_sample.write(cc_root)]
         embed = lambda value: json.dumps(value).replace("</", "<\\/")  # noqa: E731  (no "</script>" inside a script)
         where = "replay/data"
         write("runs.html", ui.INDEX.format(where=where, data=embed(index), statuses=json.dumps(STATUSES), **pages))
@@ -415,7 +422,7 @@ def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
                 write(f"run/{r.trace_id}.html", page(view, live=False, runfile=recorded.runfile(r.trace_id), served=served,
                                                      head='\n<link rel="stylesheet" href="../static/replay.css">',
                                                      band=_band(run_label(r, demo_day), "../")))
-        write("index.html", landing(real.runs, demo.runs, views, ledgers, demo_day, sample, "sample/budgets.json" if budgets.exists() else ""))
+        write("index.html", landing(real.runs, demo.runs, views, ledgers, demo_day, sample, "sample/budgets.json" if budgets.exists() else "", cc_files))
     return written
 
 
@@ -453,7 +460,7 @@ with at.run("support-agent", budget=at.Budget(usd=2.00, shared=shared), customer
 
 
 def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, RunView], ledgers: list, demo_day: str,
-            sample: list[str], budgets: str) -> str:
+            sample: list[str], budgets: str, cc_sample: list[str] | None = None) -> str:
     """index.html: the in-browser viewer ("Try it live") first, then how to use it, the recorded runs and the rest."""
     e = html.escape
     rows = []
@@ -511,12 +518,25 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
 
 <section class="try" id="try" aria-labelledby="try-it">
   <h2 id="try-it">Try it live</h2>
+  <h3 id="claude-code">Open your own Claude Code session</h3>
+  <p>Drop the folder Claude Code keeps its sessions in, or one project's folder in it, on this page. Each session becomes a run and each subagent a run under it, with every model call and tool call on a timeline and priced at API list prices: a response counted once however many lines it was written on, the Agent tool's last-request totals never added on top of the subagent's own, cache writes priced by how long they were kept, each model by its exact name. Keys, tokens and passwords in what Claude Code saved are masked before anything is shown. Nothing leaves your browser.</p>
+  <dl class="paths">
+    <dt>macOS</dt><dd><code>~/.claude/projects</code>: in the file dialog press <kbd>Shift</kbd>+<kbd>Cmd</kbd>+<kbd>G</kbd> and type it, or <kbd>Shift</kbd>+<kbd>Cmd</kbd>+<kbd>.</kbd> to show hidden folders</dd>
+    <dt>Linux</dt><dd><code>~/.claude/projects</code> (or <code>~/.config/claude/projects</code>): press <kbd>Ctrl</kbd>+<kbd>L</kbd> in the file dialog and type it, or <kbd>Ctrl</kbd>+<kbd>H</kbd> to show hidden folders</dd>
+    <dt>Windows</dt><dd><code>%USERPROFILE%\\.claude\\projects</code>: paste it into the file dialog's address bar</dd>
+  </dl>
+  <p class="small">With <code>CLAUDE_CONFIG_DIR</code> set, it is <code>$CLAUDE_CONFIG_DIR/projects</code>. Only the <code>.jsonl</code> session files are read; nothing else in the folder is opened. The transcripts do not say which credential paid, so say it here: <label for="try-billing">these sessions were</label> <select id="try-billing"><option value="unknown" selected>billing not recorded</option><option value="plan">billed to my Claude plan</option><option value="api">billed to an API key</option></select>. A plan's sessions are shown at their API-equivalent price, never as $0.</p>
+  <h3 id="traces">Or the traces your agent wrote</h3>
   <p>Open the traces your agent wrote, and see them as the viewer shows them: every run with its status and its cost against its limit, where the guard stopped a run and why, each run on its timeline, and cost added up by customer, user and day. It reads the run files <code>at.run</code> writes (<code>./runs/*.jsonl</code>), a <code>DiskSpool</code>'s segments, and other OTLP JSON Lines exports, such as the OpenTelemetry Collector's file exporter's; a gzipped file is unpacked first.</p>
   <div class="drop">
     <div class="pick">
-      <button type="button" id="try-choose" class="primary">Choose trace files</button>
-      <button type="button" id="try-choose-folder" class="folder">Choose a folder</button>
-      <span class="or">or drop them, or a whole runs folder, anywhere on this page</span>
+      <button type="button" id="try-choose-folder" class="primary folder">Choose a folder</button>
+      <button type="button" id="try-choose" class="files">Choose files</button>
+      <span class="or">or drop them, or a whole folder, anywhere on this page: Claude Code sessions and trace files alike</span>
+    </div>
+    <div class="sample">
+      <button type="button" id="try-sample-cc" data-files="{e(json.dumps(cc_sample or []))}" data-budgets="">Load sample Claude Code sessions</button>
+      <span class="or">made up, in the format Claude Code writes: a fix with a subagent, a resumed session that loops on a failing build, secrets to mask</span>
     </div>
     <div class="sample">
       <button type="button" id="try-sample" data-files="{e(json.dumps(sample))}" data-budgets="{e(budgets)}">Load the sample traces</button>
@@ -529,6 +549,14 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
   <p class="try-open" hidden><span class="what"></span> <a class="to-runs" href="#try">the runs</a> <a class="to-costs" href="#try">the costs</a> <button type="button" class="forget">close it</button></p>
   <p class="private"><b>Your files stay on your computer.</b> This page reads them in your browser and never uploads them. Once it has loaded, the only thing it fetches is the sample, from this site, when you ask for it; its Content-Security-Policy forbids any request to another site. Nothing is stored, so closing or reloading the tab forgets what you opened.</p>
   <noscript><p class="try-state problem">The viewer on this page runs in your browser and needs JavaScript. The recorded runs below work without it.</p></noscript>
+</section>
+
+<section aria-labelledby="own-tool">
+  <h2 id="own-tool">Use it with your own AI tool</h2>
+  <p>On your own machine, with agent-tracer installed from this repository (below), read every Claude Code session into a runs folder and open it in the viewer. It reads only the session transcripts, never a credential file, and masks secrets before it writes anything:</p>
+  <pre class="code"><code>agent-tracer import claude-code            # ~/.claude/projects, or a folder you name
+agent-tracer ui                            # http://127.0.0.1:8040</code></pre>
+  <p>Add <code>--billing plan</code> or <code>--billing api</code> to say who paid, and <code>--content none</code> to keep only the figures, no text at all. More in the <a href="{REPO}#claude-code-sessions">README</a>.</p>
 </section>
 
 <section aria-labelledby="use">
@@ -593,7 +621,9 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
   <span>Fonts: B612 and B612 Mono, <a href="static/fonts/OFL.txt">SIL Open Font License</a></span>
 </footer>
 </div>
-{templates}<script src="static/traces.js"></script>
+{templates}<script src="static/tables.js"></script>
+<script src="static/traces.js"></script>
+<script src="static/sessions.js"></script>
 <script src="static/runs.js"></script>
 <script src="static/costs.js"></script>
 <script src="static/recorder.js"></script>

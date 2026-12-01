@@ -28,7 +28,7 @@ body.live-view:has(> .live-band) { grid-template-rows: auto auto auto 1fr auto; 
 body.dragging .drop { border-style: solid; border-color: var(--ink); background-color: var(--panel); }
 .try.reading .drop { border-style: solid; }
 .drop .pick, .drop .sample { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
-.drop .sample { margin-left: auto; }
+.drop .sample { flex-basis: 100%; }
 .drop .or { color: var(--ink-2); font-size: 13px; background: var(--paper); padding: 0 4px; }
 .drop button, .try-open button { font: 12px var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); background: var(--paper);
   border: 1.5px solid var(--ink); border-radius: 0; padding: 0 14px; min-height: 36px; cursor: pointer; }
@@ -60,3 +60,19 @@ body.dragging .drop { border-style: solid; border-color: var(--ink); background-
 }
 /* a phone or tablet cannot pick a folder */
 @media (pointer: coarse) { .drop button.folder { display: none; } }
+
+/* ---- Claude Code sessions: where they are, and who paid ------------------------------------------------- */
+.about-sheet section.try h3 { font-size: 15px; margin: 16px 0 4px; }
+dl.paths { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0; max-width: 110ch; font-size: 14px; line-height: 1.5; }
+dl.paths dt { font-weight: 700; }
+dl.paths dd { margin: 0; }
+kbd { font: 11px var(--mono); border: 1px solid var(--ink-2); border-bottom-width: 2px; padding: 0 4px; white-space: nowrap; }
+.about-sheet p.small { font-size: 13px; color: var(--ink-2); }
+.about-sheet p.small code { font-size: 12px; }
+#try-billing { font: 13px var(--sans); color: var(--ink); background: var(--paper); border: 1.5px solid var(--ink); border-radius: 0; padding: 2px 6px; min-height: 30px; }
+#try-billing:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.try-open .note .read { color: var(--ink-2); }
+@media (max-width: 760px) {
+  dl.paths { grid-template-columns: 1fr; gap: 0; }
+  dl.paths dd { margin-bottom: 8px; }
+}
