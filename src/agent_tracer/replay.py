@@ -557,6 +557,11 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
   <pre class="code"><code>agent-tracer import claude-code            # ~/.claude/projects, or a folder you name
 agent-tracer ui                            # http://127.0.0.1:8040</code></pre>
   <p>Add <code>--billing plan</code> or <code>--billing api</code> to say who paid, and <code>--content none</code> to keep only the figures, no text at all. More in the <a href="{REPO}#claude-code-sessions">README</a>.</p>
+  <p>Guard every Claude Code session: a dollar limit at API-equivalent prices (or tokens, or model calls), the same failing command refused after four identical results and the session stopped if it is asked for again, subagents kept from nesting deeper than three, and a warning when an API key in your shell can bill a session instead of your plan. It shows the change to your settings and asks before writing it; <code>uninstall</code> takes it out again.</p>
+  <pre class="code"><code>uv tool install git+https://github.com/gb369rtl/agent-tracer
+agent-tracer guard install --usd 20        # ~/.claude/settings.json; --scope project or local for one repository
+agent-tracer guard status                  # what each session has spent, and where the guard acted</code></pre>
+  <p>Nothing else can stop an interactive session: Claude Code's <code>--max-budget-usd</code> works only with <code>-p</code>, gateways cap a key or a person per day, and usage trackers only report. More in the <a href="{REPO}#the-guard-for-claude-code">README</a>.</p>
 </section>
 
 <section aria-labelledby="use">
