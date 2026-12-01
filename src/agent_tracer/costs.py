@@ -51,6 +51,7 @@ class Reply:
     finish_reason: str | None
     tokens: Tokens
     reported_cost: float | None = None  # OpenRouter returns the exact cost of each call
+    billing: str = "api"  # "local": a model on the user's own server (agentllm's local: provider), which has no API cost
 
 
 def from_response(resp: Any, provider: str | None = None) -> Reply:
@@ -64,6 +65,7 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
             Tokens(u.input_tokens + cached, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.reasoning_tokens,
                    total_reported=int(total) if total is not None else None),
             u.cost_usd if u.cost_source == "provider_reported" else None,
+            "local" if getattr(u, "billing", "api") == "local" or resp.provider == "local" else "api",
         )
     usage = getattr(resp, "usage", None)
     if usage is not None and hasattr(usage, "input_tokens_details"):  # OpenAI Responses API
@@ -98,7 +100,7 @@ def from_response(resp: Any, provider: str | None = None) -> Reply:
                      getattr(choice, "finish_reason", None),
                      Tokens(usage.prompt_tokens, usage.completion_tokens, cached, write, reasoning, audio_input=audio,
                             total_reported=getattr(usage, "total_tokens", None)),
-                     extra.get("cost") if provider == "openrouter" else None)
+                     extra.get("cost") if provider == "openrouter" else None, "local" if provider == "local" else "api")
     meta = getattr(resp, "usage_metadata", None)
     if meta is not None:  # Gemini
         cached = meta.cached_content_token_count or 0
@@ -194,6 +196,8 @@ def cost(reply: Reply, model: str, *, cache_ttl: str | None = None, batch: bool 
     cache_ttl is the lifetime assumed for cache writes the provider did not split by lifetime (by default
     the provider's short one: 5m for Anthropic, 30m for OpenAI).
     """
+    if reply.billing == "local" or reply.provider == "local":
+        return 0.0, "local"  # a model on the user's own server: no API cost
     if reply.reported_cost is not None:
         return float(reply.reported_cost), "provider_reported"
     entry = price(reply.provider, model, on, table)
@@ -241,7 +245,10 @@ def unexplained_max(reply: Reply, model: str, *, on: date | None = None, table: 
 def estimate(input_tokens: int, max_output_tokens: int, provider: str, model: str, table: str | None = None, *, cache_ttl: str | None = None,
              batch: bool = False, inference_geo: str | None = None, fast: bool = False) -> float | None:
     """The most a call could cost: every input token at the dearest input class it could be billed as
-    (a cache write, or audio, can cost more than plain input), plus max_tokens of output, with the call's modifiers."""
+    (a cache write, or audio, can cost more than plain input), plus max_tokens of output, with the call's modifiers.
+    A local model (agentllm's local: provider) costs nothing, so a dollar limit lets its calls through."""
+    if provider == "local":
+        return 0.0
     entry = price(provider, model, None, table)
     if entry is None:
         return None

@@ -311,11 +311,17 @@ def real_run(runs: str | Path, spec: str, question: str = QUESTION, budget: Budg
         raise ValueError("use the stand-in demo (no --model) for a scripted model")
     from importlib.util import find_spec
 
-    sdk = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openai", "gemini": "google"}[provider]
+    sdk = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openai", "gemini": "google", "local": "openai", "compat": "openai"}[provider]
     if find_spec(sdk) is None:
         raise PermissionError(f"{spec} needs the provider SDKs: pip install 'agent-tracer[providers]'")
     if not has_credentials(provider):
         raise PermissionError(f"{spec} needs {' or '.join(KEY_VARS[provider])} in the environment; without a key, run the demo with no --model")
+    if provider == "local":
+        from .llm import check_endpoint
+
+        check = check_endpoint(provider="local")
+        if not check.ok:
+            raise PermissionError(check.message)
     out = Path(runs) / f"real-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     tracer = Tracer("support-desk", JsonLinesExporter(out), capture=True, masker=redact, batch=False)
     budget = budget or Budget(usd=0.25, steps=8, seconds=120)

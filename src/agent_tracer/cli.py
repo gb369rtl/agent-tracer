@@ -169,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--live", action="store_true", help="record the last run slowly (about a minute), to watch it in the viewer")
     d.add_argument("--fast", action="store_true", help="no simulated latency")
     d.add_argument("--out", type=Path, default=None, help="write only the six-run demo file, here")
-    d.add_argument("--model", help="instead, record one run against a real model, e.g. anthropic:claude-haiku-5-5 (needs its key)")
+    d.add_argument("--model", help="instead, record one run against a real model, e.g. anthropic:claude-haiku-5-5 (needs its key), "
+                                   "or local:<model> on your own Ollama, LM Studio, llama.cpp or vLLM server (LOCAL_LLM_BASE_URL; no API cost)")
     for name in ("ui", "serve"):
         u = sub.add_parser(name, help="the viewer: every run in the folder, and each run's timeline" if name == "ui" else "the same as ui")
         if name == "serve":
