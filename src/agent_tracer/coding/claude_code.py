@@ -62,6 +62,7 @@ class Options:
     content: str = "masked"  # masked | none
     billing: str = "unknown"  # plan | api | unknown: which credential paid, if known
     user: str | None = None  # who ran them; by default the user in the project's path
+    plan_sessions: set[str] = field(default_factory=set)  # sessions `agent-tracer statusline` saw with a plan's rate limits
 
 
 @dataclass
@@ -511,6 +512,8 @@ def to_traces(runs: list[Run], options: Options, stats: Imported) -> list[Trace]
 def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], stats: Imported) -> Trace:
     t = r.trace
     root_id = span_id(t, "run")
+    if options.billing == "unknown" and r.session in options.plan_sessions:
+        options = Options(options.content, "plan", options.user, options.plan_sessions)
     user = options.user if options.user is not None else user_of(r.cwd)
     repo = repo_of(r.cwd)
     tags = [x for x in (f"repo:{repo}" if repo else "", f"branch:{r.branch}" if r.branch else "") if x]

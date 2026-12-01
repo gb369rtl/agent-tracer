@@ -105,13 +105,22 @@ svg.share .part { fill: var(--bar-model); }
 .costs tbody tr { cursor: default; }
 
 /* the shared limits under the breakdown */
-.limits { margin: 18px 0 8px; }
-.limits h2 { font-size: 13px; margin: 0; padding: 6px 14px; font-weight: 700; }
-.limits h2 small { font-weight: 400; color: var(--ink-2); font-size: 12px; margin-left: 6px; }
+.limits, .plan { margin: 18px 0 8px; }
+.limits h2, .plan h2 { font-size: 13px; margin: 0; padding: 6px 14px; font-weight: 700; }
+.limits h2 small, .plan h2 small { font-weight: 400; color: var(--ink-2); font-size: 12px; margin-left: 6px; }
 .limits h2 code { font: 12px var(--mono); overflow-wrap: anywhere; }
 table.shared { width: auto; min-width: min(100%, 720px); }
 table.shared th, table.shared td { padding-left: 14px; padding-right: 14px; }
 table.shared tbody tr { cursor: default; }
+/* plan usage: shares of 5-hour windows and weeks (no limit to draw a pen against) */
+.plan .plan-note { margin: 0 14px 8px; max-width: 110ch; font-size: 13px; color: var(--ink-2); }
+.plan .plan-note b { color: var(--warn); font-weight: 400; }
+.plan table.days { margin-top: 12px; }
+.plan ol.top { margin: 0; padding-left: 18px; white-space: normal; }
+.plan ol.top li { margin: 1px 0; }
+.plan ol.top .of { color: var(--ink-2); font-size: 12px; }
+.plan tr.flagged td { color: var(--warn); }
+.plan td { vertical-align: top; }
 
 /* empty and not-found states */
 .empty { padding: 20px 16px 28px; max-width: 86ch; }
@@ -171,7 +180,7 @@ table.shared tbody tr { cursor: default; }
   .costs tfoot tr { display: flex; justify-content: space-between; padding: 9px 12px; border-top: 1.5px solid var(--ink); }
   .costs tfoot th, .costs tfoot td { border: 0; height: auto; padding: 0; }
   .costs tfoot td:not(.c-money) { display: none; }
-  .limits { overflow-x: auto; }
+  .limits, .plan { overflow-x: auto; }
   table.shared, table.shared tbody { display: table; }
   table.shared thead { display: table-header-group; }
   table.shared tbody tr { display: table-row; padding: 0; }

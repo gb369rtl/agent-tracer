@@ -23,6 +23,7 @@
     GUARD_LIMIT_USD: "agent_tracer.guard.limit_usd", GUARD_PERIOD: "agent_tracer.guard.period", RESERVED_USD: "agent_tracer.guard.reserved.usd",
     STATE_DIFF: "agent_tracer.state.diff", STEP: "agent_tracer.step", STAND_IN: "agent_tracer.stand_in",
     SOURCE: "agent_tracer.source", BILLING: "agent_tracer.billing", PARENT_RUN: "agent_tracer.run.parent", DEPTH: "agent_tracer.run.depth",
+    PROMPT_ID: "agent_tracer.prompt.id", CHILD_RUN: "agent_tracer.child.trace_id",
     TTL_ASSUMED: "agent_tracer.cost.ttl_assumed", FINDINGS: "agent_tracer.findings", WASTE_USD: "agent_tracer.waste.usd",
   };
   const MODEL_OPS = [SC.OP_CHAT, SC.OP_GENERATE_CONTENT];
@@ -666,6 +667,111 @@
       .map((r) => ({ ...r, left: r.limit_usd == null ? null : r.limit_usd - r.spent - r.held }));
   }
 
+
+  // ---- how a plan's usage limits were used (planuse.explain) ---------------------------------------------
+  const WINDOW_NS = 5n * 3600n * 1000000000n, WEEK_NS = 7n * 24n * 3600n * 1000000000n, JUMP = 1.5, BEFORE = 3;
+  const PLAN_NOTE = "Anthropic does not publish how a plan's limits weigh input, output and cache tokens, so shares here are by price at API " +
+    "list rates; tokens are shown beside them. Windows start at the first call not already in one, as Claude's do.";
+  function promptText(attrs) {
+    const raw = attrs[SC.INPUT_MESSAGES];
+    let messages;
+    try { messages = typeof raw === "string" ? JSON.parse(raw) : []; } catch (_) { return ""; }
+    for (const m of Array.isArray(messages) ? messages : []) {
+      for (const p of isDict(m) && Array.isArray(m.parts) ? m.parts : []) {
+        if (isDict(p) && typeof p.content === "string") {
+          const t = p.content.split(/\s+/).filter(Boolean).join(" "), cps = [...t];
+          return cps.length <= 80 ? t : cps.slice(0, 80).join("") + "…";
+        }
+      }
+    }
+    return "";
+  }
+  const ms = (ns) => Number(ns / 1000000n);
+  function planUse(runs, traces) {
+    const chosen = runs.filter((r) => r.source && r.billing !== "api" && r.billing !== "local");
+    const byTrace = new Map(chosen.map((r) => [r.trace_id, r]));
+    const promptOf = new Map(), texts = new Map(), calls = [];
+    const K = (trace, prompt) => trace + "\u0000" + prompt;
+    for (const r of chosen) {
+      const spans = traces.get(r.trace_id) || [];
+      const byId = new Map(spans.map((s) => [s.span_id, s]));
+      for (const s of spans) {
+        const a = s.attrs;
+        if (truthy(a[SC.CHILD_RUN]) && byId.has(s.parent_id)) promptOf.set(pyStr(a[SC.CHILD_RUN]), [r.trace_id, pyStr(byId.get(s.parent_id).attrs[SC.PROMPT_ID] || "")]);
+        if (MODEL_OPS.includes(a[SC.OPERATION])) {
+          const prompt = pyStr(a[SC.PROMPT_ID] || ""), key = K(r.trace_id, prompt);
+          if (!texts.get(key)) texts.set(key, promptText(a));
+          const usd = at(a, SC.COST_USD, null);
+          calls.push([s.end_ns, r.trace_id, prompt, usd == null ? null : float(usd), toInt(at(a, SC.INPUT_TOKENS, 0)) + toInt(at(a, SC.OUTPUT_TOKENS, 0)),
+            toInt(at(a, SC.CACHE_WRITE_TOKENS, 0))]);
+        }
+      }
+    }
+    const owner = (trace, prompt) => {
+      let seen = 0;
+      while (promptOf.has(trace) && seen < 64) { [trace, prompt] = promptOf.get(trace); seen += 1; }
+      return [trace, prompt];
+    };
+    calls.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const rows = calls.map(([end, trace, prompt, usd, tokens, writes]) => [end, owner(trace, prompt), usd, tokens, writes]);
+    const blocks = (span) => {
+      const out = [];
+      for (const row of rows) {
+        if (out.length && row[0] < out[out.length - 1][0][0] + span) out[out.length - 1].push(row);
+        else out.push([row]);
+      }
+      return out;
+    };
+    const weeks = [], weekOf = [];
+    for (const b of blocks(WEEK_NS)) {
+      const usd = round(fsum(b.map((r) => r[2] || 0)), 8);
+      weeks.push({ start_ms: ms(b[0][0]), end_ms: ms(b[0][0] + WEEK_NS), usd, tokens: b.reduce((n, r) => n + r[3], 0), calls: b.length,
+        prompts: new Set(b.map((r) => K(...r[1]))).size, unpriced: b.filter((r) => r[2] == null).length });
+      weekOf.push([b[0][0], b[0][0] + WEEK_NS, usd]);
+    }
+    const windows = [];
+    for (const b of blocks(WINDOW_NS)) {
+      const usd = round(fsum(b.map((r) => r[2] || 0)), 8), tokens = b.reduce((n, r) => n + r[3], 0);
+      const per = new Map();
+      for (const r of b) {
+        const k = K(...r[1]);
+        if (!per.has(k)) per.set(k, [r[1], 0, 0, 0]);
+        const p = per.get(k);
+        p[1] += r[2] || 0; p[2] += r[3]; p[3] += 1;
+      }
+      const week = weekOf.find((w) => w[0] <= b[0][0] && b[0][0] < w[1]) || null;
+      const top = [...per.values()].sort((x, y) => (y[1] - x[1]) || (y[2] - x[2]) ||
+        (x[0][0] < y[0][0] ? -1 : x[0][0] > y[0][0] ? 1 : x[0][1] < y[0][1] ? -1 : x[0][1] > y[0][1] ? 1 : 0)).slice(0, 3);
+      windows.push({ start_ms: ms(b[0][0]), end_ms: ms(b[0][0] + WINDOW_NS), usd, tokens, calls: b.length, prompts: per.size,
+        unpriced: b.filter((r) => r[2] == null).length, week_share: week && week[2] > 0 ? round(usd / week[2], 4) : null,
+        top: top.map(([k, u, t, n]) => ({ trace_id: k[0], run_id: byTrace.has(k[0]) ? byTrace.get(k[0]).run_id : "", prompt: texts.get(K(...k)) || "",
+          usd: round(u, 8), tokens: t, calls: n, share: usd > 0 ? round(u / usd, 4) : tokens ? round(t / tokens, 4) : null })) });
+    }
+    const days = new Map();
+    for (const r of rows) {
+      const day = utcDay(r[0]);
+      if (!days.has(day)) days.set(day, [0, 0, 0, new Set(), 0]);
+      const d = days.get(day);
+      d[0] += r[2] || 0; d[1] += r[3]; d[2] += r[4]; d[3].add(K(...r[1])); d[4] += 1;
+    }
+    const dayRows = [...days.keys()].sort().map((day) => {
+      const [usd, tokens, writes, prompts, n] = days.get(day);
+      return { day, usd: round(usd, 8), tokens, prompts: prompts.size, calls: n, usd_per_prompt: prompts.size ? round(usd / prompts.size, 8) : 0,
+        write_share: tokens ? round(writes / tokens, 4) : 0, flags: [] };
+    });
+    dayRows.forEach((d, i) => {
+      const before = dayRows.slice(0, i);
+      if (before.length < BEFORE) return;
+      for (const [field, words] of [["usd_per_prompt", "price per prompt"], ["write_share", "share of tokens written to the cache"]]) {
+        const m = median(before.map((x) => x[field]));
+        if (m > 0 && d[field] >= JUMP * m) {
+          d.flags.push({ field, times: round(d[field] / m, 2), text: `${words} ${fixed(d[field] / m, 1)}x the median of the ${before.length} days before` });
+        }
+      }
+    });
+    return { note: PLAN_NOTE, runs: chosen.length, windows, weeks, days: dayRows, billing: [...new Set(chosen.map((r) => r.billing || "unknown"))].sort() };
+  }
+
   // ---- what the pages are given: the same JSON as the viewer's /api/runs, /api/costs and /api/run ----------------
   const plainNs = (r) => ({ ...r, start_ns: Number(r.start_ns), last_ns: Number(r.last_ns) });  // as a browser has them after JSON.parse
 
@@ -694,7 +800,7 @@
         stand_in: shown.filter((r) => r.stand_in).length, cost: round(fsum(groups.map((g) => g.cost)), 8),
         unknown_cost_runs: groups.reduce((n, g) => n + g.unknown_cost_runs, 0), days: [...new Set(shown.map((r) => r.day))].sort(),
         groups: asDicts(groups).map((g) => ({ ...g, first_ns: Number(g.first_ns), last_ns: Number(g.last_ns) })),
-        limits: currentLimits(this.ledgers), budgets: this.budgets };
+        limits: currentLimits(this.ledgers), budgets: this.budgets, plan: planUse(shown, this.folder.traces()) };
     }
     run(trace) {  // one run's view, or null
       try {
@@ -708,7 +814,7 @@
   }
 
   const api = { SC, STATUSES, BY, STALE_AFTER, TraceFile, Folder, Model, RunNotFound, parseLine, summaries, viewOf, verdict, findRepeats,
-    breakdown, asDicts, currentLimits, matches, fixed, round, fsum, floatRepr, pyStr, dumps };
+    breakdown, asDicts, currentLimits, matches, fixed, round, fsum, floatRepr, pyStr, dumps, planUse };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.AgentTracerTraces = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
