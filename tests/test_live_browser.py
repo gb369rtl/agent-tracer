@@ -320,9 +320,84 @@ def test_the_sample_is_the_recordings_as_kept(site):
     from urllib.request import urlopen
 
     page = urlopen(site).read().decode("utf-8")
-    files = json.loads(re.search(r'data-files="([^"]+)"', page).group(1).replace("&quot;", '"'))
+    files = json.loads(re.search(r'id="try-sample" data-files="([^"]+)"', page).group(1).replace("&quot;", '"'))
     assert len(files) == 8 and any(f.endswith(".gz") for f in files)
+    made_up = json.loads(re.search(r'id="try-sample-cc" data-files="([^"]+)"', page).group(1).replace("&quot;", '"'))
+    assert len(made_up) == 4 and all(urlopen(site + f).read() for f in made_up)  # the Claude Code sample is built with the site
     for f in files:
         body = urlopen(site + f).read()
         kept = ROOT / "replay" / "data" / f.removeprefix("sample/")
         assert body == kept.read_bytes() and (gzip.decompress(body) if f.endswith(".gz") else body)
+
+
+# ---- Claude Code sessions, read in the page ------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def sessions(tmp_path_factory) -> Path:
+    """Made-up Claude Code transcripts, laid out as ~/.claude/projects holds them."""
+    from agent_tracer.coding import sample
+
+    root = tmp_path_factory.mktemp("claude") / "projects"
+    sample.write(root)
+    return root
+
+
+def test_the_landing_page_says_where_claude_code_keeps_sessions(site, browser):
+    v = Visit(browser, site)
+    page = v.page
+    assert page.locator("#claude-code").inner_text() == "Open your own Claude Code session"
+    paths = page.locator("dl.paths").inner_text()
+    assert "~/.claude/projects" in paths and "%USERPROFILE%\\.claude\\projects" in paths and "macOS" in paths and "Windows" in paths
+    assert page.locator("#own-tool").text_content() == "Use it with your own AI tool"
+    assert "agent-tracer import claude-code" in page.locator("section:has(#own-tool) pre").inner_text()
+    v.check()
+
+
+def test_claude_code_sessions_open_in_the_page_and_nothing_is_requested(site, browser, sessions):
+    from agent_tracer.coding import sample
+
+    v = Visit(browser, site)
+    page = v.page
+    page.set_input_files("#try-files", [str(p) for p in sorted(sessions.rglob("*.jsonl"))])
+    shown = rows(page, 4)
+    assert shown[0] == sample.SESSION_B and set(shown) == {sample.SESSION_A, sample.SESSION_B, sample.SESSION_C, sample.AGENT}
+    assert shown.index(sample.AGENT) == shown.index(sample.SESSION_A) + 1  # the subagent under the session that started it
+    assert page.locator("tr.child td.c-run").inner_text().startswith("↳")
+    assert "at API list prices in all" in page.locator(".verdict").inner_text()
+    page.click(f"td.c-run a:text-is('{sample.SESSION_A}')")
+    page.wait_for_selector(".ledger tbody tr")
+    verdict = page.locator(".verdict").inner_text()
+    assert verdict.startswith("Claude Code session: 8 model calls for $0.3963 at API list prices; which credential paid")
+    assert "Subagents: Explore $0.0033" in verdict
+    assert "[secret:anthropic-key]" in page.locator(".drawer").inner_text() and "EXAMPLE0" not in page.content()
+    page.click(".verdict .family a")  # to the subagent's own run
+    page.wait_for_function("() => document.querySelector('.verdict').textContent.startsWith('Claude Code subagent (Explore)')")
+    assert v.after_load() == []  # read, priced and masked in the page: nothing went anywhere
+    v.check()
+
+
+def test_who_paid_relabels_what_is_open(site, browser, sessions):
+    v = Visit(browser, site)
+    page = v.page
+    page.set_input_files("#try-files", [str(p) for p in sorted(sessions.rglob("*.jsonl"))])
+    rows(page, 4)
+    page.goto(site + "#try")
+    page.wait_for_selector("#try-billing")
+    page.select_option("#try-billing", "plan")
+    page.wait_for_function("() => document.querySelector('.try-open .what').textContent.includes('plan-billed')")
+    assert "Masked 6 secrets" in page.locator(".try-open").inner_text()
+    page.click(".try-open .to-runs")
+    rows(page, 4)
+    assert set(page.eval_on_selector_all("abbr.billing", "els => els.map((e) => e.textContent)")) == {"plan"}
+    assert v.after_load() == []
+    v.check()
+
+
+def test_the_sample_sessions_fetch_only_themselves(site, browser):
+    v = Visit(browser, site)
+    page = v.page
+    page.click("#try-sample-cc")
+    assert len(rows(page, 4)) == 4 and page.url.endswith("#sample-cc/runs")
+    assert page.locator(".live-band .what").inner_text().startswith("The viewer, running in your browser, on made-up Claude Code sessions")
+    fetched = [u.split("/agent-tracer/", 1)[1] for u in v.after_load()]
+    assert fetched and all(u.startswith("sample/claude-code/projects/") for u in fetched), fetched
+    v.check()

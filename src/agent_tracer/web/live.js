@@ -7,16 +7,19 @@
 // #file/run/<trace id>, and the same under #sample/ (the sample is fetched again after a reload; a visitor's file is not).
 (() => {
   "use strict";
-  const T = window.AgentTracerTraces;
+  const T = window.AgentTracerTraces, S = window.AgentTracerSessions;
   const $ = (sel, root = document) => root.querySelector(sel);
   const about = $("#about"), view = $("#view"), box = $("#try");
   const state = $(".try-state", box), opened = $(".try-open", box), buttons = [...box.querySelectorAll(".drop button")];
   const filesInput = $("#try-files"), folderInput = $("#try-folder");
   const MAX_BYTES = 512 * 1024 * 1024;  // more than this is better read by `agent-tracer ui`, which reads a folder as it grows
   const KINDS = /\.(jsonl|ndjson)(\.gz)?$/i;  // what a folder is read for (runfiles.py reads *.jsonl, and skips hidden folders)
-  const HINT = "agent-tracer reads OTLP JSON Lines: one OTLP/HTTP JSON request per line, as <code>at.run</code>'s run files, a " +
-    "<code>DiskSpool</code>'s segments and the OpenTelemetry Collector's file exporter write them.";
-  let model = null, source = "", controller = null, busy = false;
+  const HINT = "agent-tracer reads Claude Code's session files (<code>~/.claude/projects</code>) and OTLP JSON Lines: one OTLP/HTTP JSON " +
+    "request per line, as <code>at.run</code>'s run files, a <code>DiskSpool</code>'s segments and the OpenTelemetry Collector's file exporter write them.";
+  const PAID_WORDS = { plan: "plan-billed: the API-equivalent price, not a charge", api: "billed to an API key",
+    unknown: "API-equivalent; who paid was not recorded" };
+  const billing = $("#try-billing");
+  let model = null, source = "", controller = null, busy = false, reopen = null;  // reopen: what to read again when "who paid" changes
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const plural = (n, word) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -98,6 +101,27 @@
     return `${results.slice(0, 3).map(reason).join("; ")}${more}.${doc} ${HINT}`;
   }
 
+  // a Claude Code session file, told by what is in it (a user's or an assistant's message with a session id), not its name
+  async function isTranscript(blob) {
+    const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+    if (head[0] === 0x1f && head[1] === 0x8b) return false;
+    return S.sniff(await blob.slice(0, 1 << 20).text()) === "claude-code";
+  }
+
+  // what the import did, in a sentence or two
+  function importWords(r) {
+    const sessions = r.runs - r.subagents;
+    let text = `Read ${plural(sessions, "Claude Code session")}${r.subagents ? ` and ${plural(r.subagents, "subagent run")}` : ""}: ` +
+      `${plural(r.model_calls, "model call")}, $${r.cost >= 1 ? T.fixed(r.cost, 2) : T.fixed(r.cost, 4)}${r.unpriced.length ? " and more" : ""} at API list prices ` +
+      `(${PAID_WORDS[billing ? billing.value : "unknown"]}).`;
+    const once = [r.copies ? `${plural(r.copies, "response")} copied into a later session's file` : "",
+      r.replays ? `${plural(r.replays, "response")} replayed in a subagent's file` : ""].filter(Boolean);
+    if (once.length) text += ` Counted once: ${once.join(", ")}.`;
+    text += ` Masked ${plural(r.secrets, "secret")}.`;
+    if (r.unpriced.length) text += ` Not in the price table, so unknown: ${r.unpriced.map(esc).join(", ")}.`;
+    return text;
+  }
+
   // read every entry ({name, blob}); true if anything could be shown
   async function open(entries, how) {
     if (busy) return false;
@@ -115,10 +139,11 @@
     busy = true;
     box.classList.add("reading");
     buttons.forEach((b) => { b.disabled = true; });
-    const started = performance.now(), results = [];
-    let before = 0;
+    const started = performance.now(), results = [], transcripts = [];
+    let before = 0, imported = null;
     try {
       for (const e of entries) {
+        if (await isTranscript(e.blob)) { transcripts.push(e); before += e.blob.size; continue; }
         const progress = (bytes, gz) => say(`Reading ${esc(e.name)}${entries.length > 1 ? ` (${results.length + 1} of ${entries.length})` : ""}: ` +
           (gz ? `${mb(bytes)} unpacked so far` : `${mb(before + bytes)} of ${mb(total)}`) + "…", "busy");
         progress(0, false);
@@ -132,6 +157,19 @@
         results.push(r);
         before += e.blob.size;
       }
+      if (transcripts.length) {
+        say(`Reading ${plural(transcripts.length, "Claude Code session file")}: counting each response once, pricing it, masking secrets…`, "busy");
+        await breathe();
+        const texts = [];
+        for (const e of transcripts) texts.push([e.name, await e.blob.text()]);
+        imported = S.importClaudeCode(texts, { billing: billing ? billing.value : "unknown" });
+        for (const f of imported.files) {
+          const file = new T.TraceFile(f.name);
+          file.feed(f.lines.join("\n") + "\n");
+          results.push({ name: f.name, file: file.finish(), error: "", pretty: false });
+        }
+        for (const name of imported.skipped) results.push({ name, file: null, error: `${name} has no Claude Code messages in it`, pretty: false });
+      }
       const good = results.filter((r) => r.file && r.file.spans.size);
       if (!good.length) { fail(refusal(results)); return false; }
       say("Adding it up…", "busy");
@@ -141,7 +179,9 @@
       model = new T.Model(files, how);
       source = how.source;
       const skipped = results.filter((r) => !(r.file && r.file.spans.size));
-      model.note = skipped.length ? `Skipped ${skipped.map((r) => esc(r.name)).join(", ")}: no spans in ${skipped.length === 1 ? "it" : "them"}.` : "";
+      model.note = (imported ? `<span class="read">${importWords(imported)}</span> ` : "") +
+        (skipped.length ? `Skipped ${skipped.map((r) => esc(r.name)).join(", ")}: no spans in ${skipped.length === 1 ? "it" : "them"}.` : "");
+      reopen = imported ? { entries, how } : null;
       model.seconds = (performance.now() - started) / 1000;
       say("");
       return true;
@@ -203,8 +243,9 @@
     if (await open(entries, { source: "file", where: where(top, entries) })) location.hash = "file/runs";
   }
 
-  async function loadSample() {
-    const button = $("#try-sample"), files = JSON.parse(button.dataset.files), budgets = button.dataset.budgets;
+  const SAMPLES = { sample: "#try-sample", "sample-cc": "#try-sample-cc" };
+  async function loadSample(which = "sample") {
+    const button = $(SAMPLES[which]), files = JSON.parse(button.dataset.files), budgets = button.dataset.budgets;
     if (busy) return false;
     say("Fetching the sample traces from this site…", "busy");
     let got, ledgers;
@@ -212,20 +253,21 @@
       got = await Promise.all(files.map(async (name) => {
         const res = await fetch(name, { cache: "force-cache" });
         if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
-        return { name: name.replace(/^sample\//, "").replace(/\.gz$/, ""), blob: await res.blob() };
+        return { name: name.replace(/^sample\/(claude-code\/)?/, "").replace(/\.gz$/, ""), blob: await res.blob() };
       }));
       ledgers = budgets ? await (await fetch(budgets, { cache: "force-cache" })).json() : [];
     } catch (err) {
       fail(`The sample traces could not be fetched (${esc(err.message || err)}). The recorded runs further down show the same runs.`);
       return false;
     }
-    return open(got, { source: "sample", where: "the sample traces", ledgers, budgets });
+    return open(got, which === "sample" ? { source: "sample", where: "the sample traces", ledgers, budgets }
+      : { source: which, where: "the sample Claude Code sessions" });
   }
 
   // ---- the try box -----------------------------------------------------------------------------------
   function openLine() {
     if (!model) { opened.hidden = true; return; }
-    const c = model.counts, what = source === "sample" ? "the sample traces" : `<b>${esc(model.folder.where)}</b>`;
+    const c = model.counts, what = source.startsWith("sample") ? esc(model.folder.where) : `<b>${esc(model.folder.where)}</b>`;
     const stopped = c.stopped ? `, ${c.stopped} stopped by the guard` : "";
     opened.hidden = false;
     $(".what", opened).innerHTML = `Open now: ${what}, ${plural(model.runs.length, "run")}${stopped}, read in ${model.seconds.toFixed(1)} s.` +
@@ -238,12 +280,20 @@
   $("#try-choose-folder").addEventListener("click", () => folderInput.click());
   filesInput.addEventListener("change", () => { const list = [...filesInput.files]; filesInput.value = ""; if (list.length) openFiles(list); });
   folderInput.addEventListener("change", () => { const list = [...folderInput.files]; folderInput.value = ""; if (list.length) openFiles(list, true); });
-  $("#try-sample").addEventListener("click", async () => {
-    if (source === "sample" && model) location.hash = "sample/runs";
-    else if (await loadSample()) location.hash = "sample/runs";
+  for (const which of Object.keys(SAMPLES)) {
+    $(SAMPLES[which]).addEventListener("click", async () => {
+      if (source === which && model) location.hash = `${which}/runs`;
+      else if (await loadSample(which)) location.hash = `${which}/runs`;
+    });
+  }
+  // who paid for the Claude Code sessions open now: read them again, labelled so (the files are still at hand; nothing was kept)
+  billing?.addEventListener("change", async () => {
+    if (!reopen || busy) return;
+    const { entries, how } = reopen;
+    if (await open(entries, how)) { if (about.hidden) go(); else openLine(); }
   });
   $(".forget", opened).addEventListener("click", () => {
-    model = null; source = "";
+    model = null; source = ""; reopen = null;
     openLine();
     say("Closed. Nothing of it was kept.");
     $("#try-choose").focus();
@@ -273,7 +323,9 @@
   function label() {
     $(".live-band .what").textContent = source === "sample" && model
       ? "The viewer, running in your browser, on the sample traces: recorded runs, the real-model ones and the offline demo's stand-in runs."
-      : "The viewer, running in your browser. A file you open is read here and never uploaded; closing or reloading the tab forgets it.";
+      : source === "sample-cc" && model
+        ? "The viewer, running in your browser, on made-up Claude Code sessions: read, priced and masked here, as your own would be."
+        : "The viewer, running in your browser. A file you open is read here and never uploaded; closing or reloading the tab forgets it.";
   }
 
   function show(kind, title, setup) {
@@ -312,11 +364,11 @@
 
   async function go() {
     const r = route();
-    if (r.src !== "sample" && r.src !== "file") return showAbout();
-    if (r.src === "sample" && (!model || source !== "sample")) {
+    if (!SAMPLES[r.src] && r.src !== "file") return showAbout();
+    if (SAMPLES[r.src] && (!model || source !== r.src)) {
       const asked = location.hash;
       showAbout();
-      if (!(await loadSample()) || location.hash !== asked) return;  // failed, or the visitor went elsewhere meanwhile
+      if (!(await loadSample(r.src)) || location.hash !== asked) return;  // failed, or the visitor went elsewhere meanwhile
     }
     if (r.src === "file" && (!model || source !== "file")) {
       history.replaceState(null, "", "#try");

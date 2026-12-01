@@ -101,6 +101,11 @@ class RunView:
     user: str = ""  # who the run was for
     customer: str = ""
     tags: list[str] = field(default_factory=list)
+    source: str = ""  # a coding agent's session imported into runs: claude-code, codex
+    billing: str = ""  # who paid, for an imported session: plan, api, local or unknown
+    parent: str = ""  # the trace id of the run that started this one (a subagent's session)
+    children: list[dict[str, Any]] = field(default_factory=list)  # the runs this one started: trace_id, run_id, agent, cost
+    ttl_assumed: int = 0  # model calls whose cache writes were not split by lifetime, priced at the 5-minute rate
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), default=str)
@@ -149,6 +154,10 @@ class RunSummary:
     day: str = ""  # the UTC day the run started on, YYYY-MM-DD
     unexplained_tokens: int = 0  # tokens the providers counted but did not itemise: the cost may be low
     unexplained_max: float = 0.0  # what those could have cost at the output price
+    source: str = ""  # a coding agent's session imported into runs: claude-code, codex
+    billing: str = ""  # who paid, for an imported session: plan, api, local or unknown
+    parent: str = ""  # the trace id of the run that started this one (a subagent's session)
+    depth: int = 0  # how many runs up its parent chain goes
 
     def matches(self, query: str) -> bool:
         """Every word must match. `customer:X`, `user:X`, `tag:X`, `day:YYYY-MM-DD` and `status:X` match that field
@@ -233,6 +242,8 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         user=user, customer=customer, tags=tags, day=utc_day(start),
         unexplained_tokens=sum(int(s.attrs.get(sc.UNEXPLAINED_TOKENS, 0)) for s in calls),
         unexplained_max=round(add_up(float(s.attrs.get(sc.UNEXPLAINED_MAX_USD, 0.0)) for s in calls), 8),
+        source=str((resource or {}).get(sc.SOURCE) or ""), billing=str((resource or {}).get(sc.BILLING) or ""),
+        parent=str(ra.get(sc.PARENT_RUN) or ""), depth=int(ra.get(sc.DEPTH) or 0),
     )
     summary.stop = _stop_words(summary, spans, guards)
     return summary
@@ -392,6 +403,9 @@ def _view(mine: list[SpanData], chosen: RunSummary, runs: list[RunSummary], now_
         steps=ra.get(sc.RUN_STEPS, step), models=models, rows=rows, repeats=find_repeats(rows), verdict="", started_ns=t0,
         status=chosen.status, stop=chosen.stop, stand_in=chosen.stand_in, user=chosen.user, customer=chosen.customer, tags=chosen.tags,
         unexplained_tokens=chosen.unexplained_tokens, unexplained_max=chosen.unexplained_max,
+        source=chosen.source, billing=chosen.billing, parent=chosen.parent,
+        children=[{"trace_id": r.trace_id, "run_id": r.run_id, "agent": r.agent, "cost": r.cost} for r in runs if r.parent and r.parent == chosen.trace_id],
+        ttl_assumed=sum(1 for s in mine if s.attrs.get(sc.OPERATION) in MODEL_OPS and s.attrs.get(sc.TTL_ASSUMED)),
     )
     quiet = ((time.time_ns() if now_ns is None else now_ns) - chosen.last_ns) / 1e9
     view.verdict = verdict(view, quiet)
@@ -443,6 +457,15 @@ def _ago(seconds: float) -> str:
     return f"{hours} h {minutes % 60} min" if hours < 48 else f"{hours // 24} days"
 
 
+SOURCES = {"claude-code": "Claude Code", "codex": "Codex"}
+BILLED = {  # how the dollars of an imported session are to be read, by who paid
+    "plan": "; plan-billed, so that is the API-equivalent price, not a charge on the plan.",
+    "api": "; billed to an API key.",
+    "local": "; a local model, no API cost.",
+    "unknown": "; which credential paid (a plan or an API key) was not recorded.",
+}
+
+
 def verdict(v: RunView, quiet: float = 0.0) -> str:
     """The run in one plain sentence: how it ended, and why. `quiet` is how long ago its latest span ended, in seconds."""
     last_guard = next((r for r in reversed(v.rows) if r.kind == "guard" and r.guard_action == "stop"), None)
@@ -453,6 +476,10 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
                 f"before the run ended. {len(v.rows)} steps were recorded.")
     elif not v.finished:
         text = f"Still running, or the process stopped before the run ended: {len(v.rows)} steps recorded so far."
+    elif reason == "completed" and v.source:
+        text = f"{SOURCES.get(v.source, v.source)} {'subagent (' + v.agent + ')' if v.parent else 'session'}: {v.steps} model calls"
+        text += f" for {_money(v.cost)} at API list prices" if v.cost is not None else ""
+        text += BILLED.get(v.billing, BILLED["unknown"])
     elif reason == "completed":
         share = f" ({v.cost / v.budget_usd:.0%} of the ${v.budget_usd:.2f} budget)" if v.budget_usd and v.cost is not None else ""
         text = f"Completed in {v.steps} model calls for {_money(v.cost)}{share}."
@@ -485,6 +512,14 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
         text = f"Ended with an error ({reason.split(': ', 1)[-1]}){where}."
     else:
         text = f"Ended: {reason}."
+    if v.source and v.children:
+        spent = [c["cost"] for c in v.children]
+        n = len(v.children)
+        more = _money(add_up(spent)) if all(c is not None for c in spent) else "an amount not all priced"
+        text += f" {n} subagent{'s' if n != 1 else ''} spent {more} more, in {'its' if n == 1 else 'their'} own run{'s' if n != 1 else ''}."
+    if v.ttl_assumed and v.cost is not None:
+        text += (f" {v.ttl_assumed} model call{'s' if v.ttl_assumed != 1 else ''} wrote to the cache without saying for how long; "
+                 "priced at the 5-minute rate, the cost may be low.")
     if downgrade is not None:
         text += f" Moved to {downgrade.guard_action.removeprefix('downgrade to ').split(':')[-1]} after model call {downgrade.step}."
     if v.unexplained_tokens:

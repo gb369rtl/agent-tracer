@@ -2,7 +2,9 @@
 
 A Python library that traces an AI agent with OpenTelemetry, with tokens and cost on every model call and tool call, and a guard inside the running agent that stops a runaway run, or moves it to a cheaper model, before it crosses its budget. A viewer lists every run in a folder (completed, stopped by the guard, failed, or still running, live), opens each one on a strip-chart timeline with its ledger, and adds up cost by customer, user and day; budgets can also be shared by every run and process on a machine, per customer, per user or per day. The spans use the OpenTelemetry names for generative AI, so Langfuse, Jaeger, Phoenix or any OTLP backend can show them too.
 
-Try it: https://gb369rtl.github.io/agent-tracer/ (the viewer, live in your browser): open your own trace file (it is read there and never uploaded) or the sample traces. Recorded runs, replayed, are there too.
+Try it: https://gb369rtl.github.io/agent-tracer/ (the viewer, live in your browser): drop your own Claude Code sessions (`~/.claude/projects`) or trace files on it, and see each session, subagent and tool call on a timeline, priced, with secrets masked. They are read there and never uploaded. Sample sessions, sample traces and recorded runs are there too.
+
+It also reads the coding agents people already use: [Claude Code sessions](#claude-code-sessions) become runs, each subagent a run under its session, counted once and priced by the rules the trackers people use have got wrong.
 
 ![The runs index: nineteen runs of the demo agent over three days, one still running, with who each was for, status, duration, model calls, tokens, cost against the limit and why each ended, including a customer's shared daily limit and a run with unexplained tokens](docs/runs.png)
 
@@ -131,6 +133,47 @@ except RunStopped as stop:
 
 **Other SDKs' spans.** The tracer keeps its own TracerProvider and never registers a global one. The Anthropic SDK emits its own spans when a global provider exists; with both, every call would be shown twice and its cost counted twice. Cost is only ever written on this library's spans.
 
+## Claude Code sessions
+
+Claude Code keeps every session as a transcript under `~/.claude/projects/<project>/<session id>.jsonl`, and each subagent's in `<session id>/subagents/agent-<id>.jsonl`. agent-tracer reads them into runs: each session a run, each subagent a run under it (the runs index lists it under its session, and each links to the other), every response a model call and every tool call a span on the timeline, with tokens and the price at API list rates. The usage trackers people rely on have miscounted these files ([ccusage#950](https://github.com/ccusage/ccusage/issues/950) counted Codex subagents 91 times over, [#1434](https://github.com/ccusage/ccusage/issues/1434) 10 to 20 times; Claude Code's own `/cost` once doubled usage, [claude-code#5904](https://github.com/anthropics/claude-code/issues/5904)), and Claude Code removed the one place that showed what each running subagent had spent ([#109446](https://github.com/anthropics/claude-code/issues/109446)).
+
+![Made-up Claude Code sessions read in the browser: three sessions and an Explore subagent listed under the session that started it, each priced at API list prices and marked "billing?" because the transcripts do not say who paid; one session on a model the price table does not have shows "?", not $0](docs/claude-code-runs.png)
+
+![One session on the timeline: eight model calls on Opus 5.5 and their tool calls, the verdict saying it cost $0.3963 at API list prices and that its Explore subagent spent $0.0033 more in its own run, with a link to it; the drawer shows the prompt with the API key in it masked as [secret:anthropic-key]](docs/claude-code-session.png)
+
+**In the browser, now:** on [the site](https://gb369rtl.github.io/agent-tracer/#claude-code), choose or drop the folder (or a project's folder, or single files). It is read in the page; nothing is uploaded, nothing is kept after the tab closes, and the page makes no request once it has loaded. Where the folder is: `~/.claude/projects` on macOS and Linux (or `~/.config/claude/projects`), `%USERPROFILE%\.claude\projects` on Windows, `$CLAUDE_CONFIG_DIR/projects` when that is set. Only `.jsonl` files are read.
+
+**On your machine:**
+
+```sh
+agent-tracer import claude-code                     # $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects and ~/.config/claude/projects
+agent-tracer import claude-code ~/.claude/projects/-home-me-shop --billing plan
+agent-tracer ui                                     # the runs folder, with the sessions in runs/claude-code/
+```
+
+It writes one run file per session (its subagents' runs with it) under `<runs>/claude-code/<project>/`, the same OTLP JSON Lines every other run is, so `show`, `costs`, the viewer and any OTLP backend read them. The ids come from the session, message and tool call ids, so importing again gives the same files and the viewer de-duplicates whatever overlaps.
+
+**How it counts**, each rule tested on made-up transcripts in the format Claude Code writes ([`coding/sample.py`](src/agent_tracer/coding/sample.py), [`tests/test_sessions.py`](tests/test_sessions.py)):
+
+| What is in the files | What agent-tracer does |
+|---|---|
+| One response written as a line per content block (thinking, text, each tool call), each line repeating its `message.id`, `requestId` and usage | One model call, counted once |
+| A resumed session's file beginning with copies of earlier responses, same ids, same line uuids | Counted once, in the session it came from; the copied lines do not stretch the resumed run back in time |
+| A parent response replayed in a subagent's file under a new request id | The parent's, not the subagent's |
+| The Agent tool's result: `totalTokens` and `usage` | Never added: the [hooks reference](https://code.claude.com/docs/en/hooks) says they cover the subagent's final request only. The subagent's own transcript is what counts |
+| `<synthetic>` lines (API errors, interruptions) | Not model calls |
+| `usage.cache_creation.ephemeral_5m_input_tokens` and `..._1h_...` | Priced by lifetime (1.25x and 2x input); writes not split by lifetime are priced at the 5-minute rate and the run says the cost may be low |
+| `usage.speed: "fast"` | The model's fast-mode multiplier (Opus 5.5: 2x) |
+| A model id the price table does not have | Cost unknown, shown as `?`, never $0 and never a near match's price ([phoenix#16402](https://github.com/Arize-ai/phoenix/issues/16402) priced claude-opus-5-5 as claude-opus-5) |
+
+**Who paid** is not in the transcripts. Say it with `--billing plan` (a Claude subscription), `api` (an API key) or `local`; without it a run says it was not recorded. Every figure is the price at API list rates: for a plan-billed session the viewer says it is the API-equivalent price, not a charge, and never shows $0 ([#85400](https://github.com/anthropics/claude-code/issues/85400): `/usage` showed $0.0000 for a session `--max-budget-usd` had stopped at $1).
+
+**Secrets are masked by default**, before anything is written or shown: API keys (Anthropic, OpenAI, Stripe, Google, npm), cloud and repository tokens (AWS access keys, GitHub, GitLab, Slack), private key blocks, JWTs, bearer tokens, passwords in URLs, and `.env`-style `NAME=value` lines whose name says secret and whose value has a digit (so `token = self.token` in code is left alone). One developer found about 600 secrets in 171 transcript files ([DEV](https://dev.to/rentierdigital/i-spent-25-years-avoiding-malware-claude-code-stored-600-of-my-secrets-anyway-3e2j)). The patterns are in [`coding/secrets.py`](src/agent_tracer/coding/secrets.py), and the browser is given the same list. They are a safety net: a secret of a shape not listed is not caught. `--content none` keeps no text at all, only figures and hashes of each tool call (so a repeated command still shows as one).
+
+**The browser and the command agree.** [`web/sessions.js`](src/agent_tracer/web/sessions.js) is [`coding/claude_code.py`](src/agent_tracer/coding/claude_code.py) line for line; the tests run it under Node on the same transcripts and hold the two equal, span for span, and the masking pattern by pattern.
+
+What it does not read: anything in `~/.claude` other than the session transcripts (never a credential file), and Claude Code's OpenTelemetry export (that is a live stream, not a file; agent-tracer's own spans go to any OTLP backend).
+
 ## Quick start
 
 ### Docker
@@ -204,6 +247,7 @@ Everything is optional. Keys come only from the environment and are never writte
 | `AGENT_TRACER_BUDGETS` | `<runs>/budgets.sqlite` | The shared budgets file that `SharedBudget()` (with no path), `agent-tracer budgets` and the viewer's costs page use. |
 | `AGENT_TRACER_PORT` | `8040` | The host port compose publishes the viewer on (on 127.0.0.1). |
 | `AGENT_TRACER_LOG_LEVEL` | `warning` | The viewer's server log level. |
+| `CLAUDE_CONFIG_DIR` | unset | Claude Code's own setting: where `import claude-code` looks first (`$CLAUDE_CONFIG_DIR/projects`; a comma-separated list is read whole). Unset, it reads `~/.claude/projects` and `~/.config/claude/projects`. |
 
 | Command | Flags |
 |---|---|
@@ -211,6 +255,7 @@ Everything is optional. Keys come only from the environment and are never writte
 | `agent-tracer demo` | `--runs DIR`, `--live` (the last run takes about a minute), `--fast` (no simulated latency), `--out FILE` (only the six-run file), `--model provider:model` (one real run instead; $0.25 limit). |
 | `agent-tracer budgets [FILE]` | FILE is a budgets file or the folder holding `budgets.sqlite` (default `$AGENT_TRACER_BUDGETS`, else the runs folder's); `--period YYYY-MM-DD` or `YYYY-MM`. |
 | `agent-tracer replay` | `--data DIR` (default `replay/data`), `--out DIR` (default `_site`): the static replay site. `--record-demo` records the demo's runs into `DIR/demo` instead, on a fixed clock. |
+| `agent-tracer import claude-code [PATH]` | PATH is a projects folder, one project's folder or one transcript (default: as `CLAUDE_CONFIG_DIR` above). `--out DIR` (default `<runs>/claude-code`), `--billing plan\|api\|local\|unknown` (who paid; default unknown), `--content masked\|none` (default masked), `--user NAME` (default: the user in each project's path). |
 | `agent-tracer costs [RUNS]` | `--by customer\|user\|day` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`). RUNS defaults to the runs folder. |
 
 **Models.** The library calls no model of its own: it traces yours, and the viewer only reads files. Where models do appear:
@@ -345,7 +390,7 @@ The numbers, the machine and the method are in [RESULTS.md](RESULTS.md). The fou
 uv run pytest
 ```
 
-194 tests, all offline, run in about a minute; CI runs them on Python 3.11, 3.12, 3.13, 3.14 and 3.15 (one, which holds `add_up` to the built-in `sum()`, runs only on 3.14 and later). They cover who a run is for and the cost added up by customer, user and day (the command and the costs page); shared budgets, including two processes against one limit; OpenAI, Gemini and OpenRouter prices worked by hand; tokens a provider counts but does not explain; the previous attribute names; and the span tree and fields, usage from real Anthropic, OpenAI, OpenRouter and Gemini response objects, async calls and streams, the guard (zero overshoot, downgrade, pause, loops, growing contexts, unpriced models, healthy runs left alone), export to a stand-in OTLP backend and to Langfuse's endpoint shape, the spool through an outage, a long outage and a killed process, masking, the price model, the encoder's equality with the SDK's, the run view, the page and the CLI, the measurement harness; reading a folder while it grows (torn lines, replaced and removed files, spools), every run status, the demo, the viewer's pages and JSON through FastAPI's TestClient (including a run read while it is written, and run content that tries to close the script element), `at.run` with the Anthropic SDK, and the code block under [Use it in your agent](#use-it-in-your-agent); and the replay site: it builds from the committed recordings, every internal link and asset resolves, no page uses an absolute path or a font from elsewhere, every page carries its label, real runs come first, a stand-in run among the real ones stops the build, and the demo records the same files every time. The in-browser viewer: its reader gives the same index, costs, timelines and sentences as the Python viewer (run under Node), and in headless Chromium, on the site served under `/agent-tracer/` as Pages serves it, the sample opens in every view, a trace and a runs folder this library wrote open with no request made after the page loaded, a reload forgets them, six kinds of file it cannot read are refused with a clear message, the two large files above are read without a long task, and the replay pages work under their policy with no console error and no policy violation. The browser tests need Chromium (`uv run playwright install chromium`) and Node; without them they are skipped, except in CI, which installs both.
+224 tests, all offline, run in about a minute; CI runs them on Python 3.11, 3.12, 3.13, 3.14 and 3.15 (one, which holds `add_up` to the built-in `sum()`, runs only on 3.14 and later). They cover who a run is for and the cost added up by customer, user and day (the command and the costs page); shared budgets, including two processes against one limit; OpenAI, Gemini and OpenRouter prices worked by hand; tokens a provider counts but does not explain; the previous attribute names; and the span tree and fields, usage from real Anthropic, OpenAI, OpenRouter and Gemini response objects, async calls and streams, the guard (zero overshoot, downgrade, pause, loops, growing contexts, unpriced models, healthy runs left alone), export to a stand-in OTLP backend and to Langfuse's endpoint shape, the spool through an outage, a long outage and a killed process, masking, the price model, the encoder's equality with the SDK's, the run view, the page and the CLI, the measurement harness; reading a folder while it grows (torn lines, replaced and removed files, spools), every run status, the demo, the viewer's pages and JSON through FastAPI's TestClient (including a run read while it is written, and run content that tries to close the script element), `at.run` with the Anthropic SDK, and the code block under [Use it in your agent](#use-it-in-your-agent); and the replay site: it builds from the committed recordings, every internal link and asset resolves, no page uses an absolute path or a font from elsewhere, every page carries its label, real runs come first, a stand-in run among the real ones stops the build, and the demo records the same files every time. The in-browser viewer: its reader gives the same index, costs, timelines and sentences as the Python viewer (run under Node), and in headless Chromium, on the site served under `/agent-tracer/` as Pages serves it, the sample opens in every view, a trace and a runs folder this library wrote open with no request made after the page loaded, a reload forgets them, six kinds of file it cannot read are refused with a clear message, the two large files above are read without a long task, and the replay pages work under their policy with no console error and no policy violation. Claude Code sessions: each way a response can be counted twice is counted once (split lines, copies in a resumed session, a subagent's replay, the Agent tool's totals), costs worked by hand (cache writes by lifetime, fast mode, an unpriced model never $0), who paid in the verdict, secrets masked in everything written, `--content none`, the same files on a second import, the command; and the in-browser importer giving the same spans and the same masks as the Python one under Node, and in Chromium opening a projects folder with no request after load, the subagent under its session, the who-paid choice relabelling what is open. The browser tests need Chromium (`uv run playwright install chromium`) and Node; without them they are skipped, except in CI, which installs both.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the tests with `uv sync --frozen`, and builds the image, starts it and waits for `/healthz`. [`pages.yml`](.github/workflows/pages.yml) builds the replay site and deploys it to GitHub Pages.
 
@@ -366,9 +411,12 @@ src/agent_tracer/
   sums.py        add_up: dollars added the same way on every Python
   ui.py          the viewer: index, run pages, JSON, /healthz    timeline.py  the timeline page
   web/           tokens, the index, costs and timeline styles and scripts, B612 fonts (OFL);
-                 traces.js (run files read in a browser) and live.js (the in-browser viewer)
+                 traces.js (run files read in a browser), sessions.js (Claude Code transcripts read in a browser)
+                 and live.js (the in-browser viewer)
   demo.py        the offline demo, and one real run on request   sample/      the sample agent and scripted runaways
   replay.py      the site: the in-browser viewer, the replay, the demo recorded on a fixed clock
+  coding/        coding agents' own sessions: claude_code.py (transcripts read as runs), secrets.py (the masking
+                 patterns), otlp.py (run files with ids from content), sample.py (made-up transcripts), commands.py
   measure/       overhead, runaways, lost spans, a stand-in OTLP receiver, the crash child
   llm/           agentllm, vendored: one client for Anthropic, OpenAI, Gemini and OpenRouter
 replay/data/   the recordings the replay site is built from: real/ (real models) and demo/ (the stand-in)

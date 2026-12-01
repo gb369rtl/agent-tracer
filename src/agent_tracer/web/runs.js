@@ -52,7 +52,24 @@ window.AgentTracerViews.runs = (signal) => {
     });
   };
   const forWhom = (r) => [r.customer, r.user].filter(Boolean).join(" · ");
-  const shown = () => data.runs.filter((r) => (!status || r.status === status) && (!query || matches(r, query)));
+  // a subagent's run is listed under the run that started it (a coding agent's session), oldest first, when both are shown
+  const depthOf = new Map();
+  function nest(list) {
+    const ids = new Set(list.map((r) => r.trace_id)), kids = new Map(), out = [];
+    for (const r of list) if (r.parent && ids.has(r.parent)) { if (!kids.has(r.parent)) kids.set(r.parent, []); kids.get(r.parent).push(r); }
+    const add = (r, d) => { out.push(r); depthOf.set(r.trace_id, d); for (const k of [...(kids.get(r.trace_id) || [])].reverse()) if (d < 8) add(k, d + 1); };
+    for (const r of list) if (!(r.parent && ids.has(r.parent))) add(r, 0);
+    return out;
+  }
+  const shown = () => nest(data.runs.filter((r) => (!status || r.status === status) && (!query || matches(r, query))));
+  // who paid for an imported coding agent's session: its dollars are always the price at API list rates
+  const PAID = {
+    plan: ["plan", "Plan-billed: the price these calls would have at API list rates, not a charge on the plan"],
+    api: ["API key", "Billed to an API key, at API list prices"],
+    local: ["local", "A local model: no API cost"],
+    unknown: ["billing?", "Which credential paid (a plan or an API key) was not recorded; this is the price at API list rates"],
+  };
+  const paid = (r) => r.billing && PAID[r.billing] ? ` <abbr class="billing ${esc(r.billing)}" title="${esc(PAID[r.billing][1])}">${esc(PAID[r.billing][0])}</abbr>` : "";
 
   // the pen: spent against the dollar limit, as the strip chart draws it
   function pen(r) {
@@ -78,7 +95,9 @@ window.AgentTracerViews.runs = (signal) => {
       const parts = ["completed", "stopped", "error", "running", "unfinished"].filter((s) => c[s]).map((s) => `${c[s]} ${NAMES[s]}`);
       const spent = data.runs.reduce((s, r) => s + (r.cost || 0), 0);
       const unexplained = data.runs.filter((r) => r.unexplained_tokens);
-      text = `${plural(total, "run")}: ${parts.join(", ")}. ${unexplained.length ? "At least " : ""}${usd(spent)} spent in all.`;
+      const plan = data.runs.filter((r) => r.billing && r.billing !== "api").length;
+      text = `${plural(total, "run")}: ${parts.join(", ")}. ${unexplained.length ? "At least " : ""}${usd(spent)} ${plan ? "at API list prices" : "spent"} in all.`;
+      if (plan) text += ` ${plan === total ? (total === 1 ? "It is" : "They are") : `${plan} are`} coding-agent sessions on a plan or with billing not recorded: the figure is what the calls would cost on an API key, not a charge.`;
       if (unexplained.length) text += ` ${plural(unexplained.length, "run")} (marked ≥) had tokens the provider counted but did not itemise; they are not priced.`;
     }
     let html = esc(text);
@@ -101,10 +120,11 @@ window.AgentTracerViews.runs = (signal) => {
     const standin = r.stand_in ? `<span class="standin" title="Recorded with a scripted stand-in model, priced as the model named; no real model was called.">stand-in</span>`
       : R ? `<span class="real" title="${esc(R.real_title)}">real</span>` : "";
     const limit = r.budget_usd != null ? ` <span class="of">/ ${limitUsd(r.budget_usd)}</span>` : "";
-    const iso = new Date(r.start_ns / 1e6).toISOString();
-    return `<tr class="${esc(r.status)}${r.trace_id === selected ? " sel" : ""}" data-trace="${esc(r.trace_id)}">` +
+    const iso = new Date(r.start_ns / 1e6).toISOString(), nested = depthOf.get(r.trace_id) || 0;
+    const sub = nested ? `<span class="nest d${Math.min(nested, 4)}" aria-label="subagent of the run above">↳ </span>` : "";
+    return `<tr class="${esc(r.status)}${nested ? " child" : ""}${r.trace_id === selected ? " sel" : ""}" data-trace="${esc(r.trace_id)}">` +
       `<td class="l c-status"><span class="status ${esc(r.status)}">${esc(r.status)}</span></td>` +
-      `<td class="l c-run"><a href="${esc(runHref(r.trace_id))}">${esc(r.run_id || r.trace_id.slice(0, 16))}</a>${standin}</td>` +
+      `<td class="l c-run">${sub}<a href="${esc(runHref(r.trace_id))}">${esc(r.run_id || r.trace_id.slice(0, 16))}</a>${standin}</td>` +
       `<td class="l c-agent">${esc(r.agent || r.service || "-")}</td>` +
       `<td class="l c-for" title="${esc((r.tags || []).length ? "tags: " + r.tags.join(", ") : "")}">${esc(forWhom(r))}</td>` +
       `<td class="l c-model" title="${esc(r.models.join(" → "))}">${esc(r.models.join(" → "))}</td>` +
@@ -112,7 +132,7 @@ window.AgentTracerViews.runs = (signal) => {
       `<td class="n c-took">${took(duration(r))}</td>` +
       `<td class="n c-calls">${r.model_calls}</td>` +
       `<td class="n c-in">${int(r.input_tokens)}</td><td class="n c-out">${int(r.output_tokens)}</td>` +
-      `<td class="n c-money">${hidden(r)}${usd(r.cost)}${limit}${pen(r)}</td>` +
+      `<td class="n c-money">${hidden(r)}${usd(r.cost)}${limit}${pen(r)}${paid(r)}</td>` +
       `<td class="l c-sum num">${plural(r.model_calls, "call")} · ${int(r.input_tokens)} in · ${int(r.output_tokens)} out</td>` +
       `<td class="l c-end">${esc(r.stop)}${moved}${r.unexplained_tokens ? `<span class="unexplained">${r.stop ? " · " : ""}${int(r.unexplained_tokens)} tokens unexplained</span>` : ""}</td></tr>`;
   }

@@ -69,6 +69,15 @@ abbr.hidden-tokens { text-decoration: none; border-bottom: 1px dotted var(--warn
 .status.error { border-style: double; border-width: 3px; padding: 0 5px; line-height: 13px; }
 .status.running { background: var(--ink); color: var(--paper); }
 .status.unfinished { border-style: dashed; border-color: var(--ink-2); color: var(--ink-2); }
+/* an imported coding agent's session: who paid (graphite, not the money colour: it is a label, not spend against a limit) */
+abbr.billing { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-left: 6px; white-space: nowrap;
+  text-decoration: none; border-bottom: 1px dotted var(--ink-2); cursor: help; }
+/* a subagent's run, under the session that started it */
+.runs tr.child td.c-run .nest { color: var(--ink-2); }
+.runs tr.child td.c-run .nest.d2 { padding-left: .8em; }
+.runs tr.child td.c-run .nest.d3 { padding-left: 1.6em; }
+.runs tr.child td.c-run .nest.d4 { padding-left: 2.4em; }
+.runs tr.child td.c-run a { font-size: 12px; }
 .standin { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-left: 8px; white-space: nowrap; }
 
 /* the pen: what the run spent against its dollar limit, as on the strip chart */
