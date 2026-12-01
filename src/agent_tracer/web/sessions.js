@@ -206,7 +206,7 @@
 
   function newRun(key, file, session, agentId, main) {
     return { key, file, session, agent_id: agentId, main, calls: [], prompts: [], results: new Map(), when: new Map(), call_line: [],
-      first: null, last: null, version: "", cwd: "", branch: "", links: new Map(), parent: null, agent_type: "", trace: "" };
+      first: null, last: null, version: "", cwd: "", branch: "", links: new Map(), parent: null, agent_type: "", trace: "", guards: [] };
   }
 
   function read(files) {
@@ -246,6 +246,7 @@
         for (const [attr, name] of [["version", "version"], ["cwd", "cwd"], ["branch", "gitBranch"]]) {
           if (!run[attr] && isStr(line[name])) run[attr] = line[name];
         }
+        if (line.type === "system" && isStr(line.content)) guard(run, line.content, t);
         const msg = line.message;
         if (!isDict(msg)) return;
         if (line.type === "assistant") response(run, line, msg, t, i, seen, mainIds, stats, dropped);
@@ -303,6 +304,7 @@
         if (!isStr(b.tool_use_id)) continue;
         const detail = line.toolUseResult;
         run.results.set(b.tool_use_id, { at: when, content: b.content, is_error: b.is_error === true, detail });
+        guard(run, textOf(b.content), when);
         if (isDict(detail) && isStr(detail.agentId) && detail.agentId) run.links.set(detail.agentId, b.tool_use_id);
       }
       return;
@@ -310,6 +312,15 @@
     if (line.isMeta === true || line.isCompactSummary === true) return;
     const text = textOf(content);
     if (text.trim()) run.prompts.push([i, { uuid: String(line.uuid || `line-${i}`), at: when, text }]);
+  }
+
+  // where agent-tracer's guard (the Claude Code hook) refused a call or stopped the session: the marker its refusals carry
+  const GUARD = /\[agent-tracer guard: (block|stop) ([a-z_]+) ?([^\]]*)\]/g;
+  function guard(run, text, t) {
+    for (const m of text.matchAll(GUARD)) {
+      if (m[1] === "stop" && run.guards.some((g) => g[1] === "stop")) continue;
+      run.guards.push([t !== null ? t : (run.last || 0), m[1], m[2], m[3].trim()]);
+    }
   }
 
   // ---- runs as spans ------------------------------------------------------------------------------
@@ -443,12 +454,19 @@
           error: !!(res && res.is_error) });
       }
     });
+    const guards = [];  // first among spans that start at the same time: a refusal comes before the call that answers it
+    for (const [at, action, limit, value] of r.guards) {
+      const step = r.calls.filter((c) => c.first <= at).length || 1;
+      guards.push({ trace: t, span: spanId(t, "guard", ns(at), action, limit), parent: rootId, name: `guard ${limit}`, start: at, end: at,
+        attrs: { [SC.GUARD_LIMIT]: limit, [SC.GUARD_ACTION]: action, [SC.GUARD_VALUE]: value, [SC.STEP]: step }, error: false });
+    }
     stats.model_calls += r.calls.length;
     stats.tool_calls += toolCalls;
     const first = r.first !== null ? r.first : 0, last = r.last !== null ? r.last : first;
     const ra = { [SC.OPERATION]: SC.OP_INVOKE_AGENT, [SC.AGENT_NAME]: r.agent_type, [SC.RUN_ID]: r.main ? r.session : r.agent_id };
     if (known) ra[SC.RUN_COST_USD] = new D(T.round(T.fsum(costs), 8));
-    Object.assign(ra, { [SC.COST_KNOWN]: known, [SC.RUN_STEPS]: r.calls.length, [SC.RUN_END_REASON]: "completed", [SC.INPUT_TOKENS]: tokensIn,
+    const stop = r.guards.find((g) => g[1] === "stop");
+    Object.assign(ra, { [SC.COST_KNOWN]: known, [SC.RUN_STEPS]: r.calls.length, [SC.RUN_END_REASON]: stop ? `stopped: ${stop[2]}` : "completed", [SC.INPUT_TOKENS]: tokensIn,
       [SC.OUTPUT_TOKENS]: tokensOut, [SC.PROMPTS]: r.prompts.length });
     if (who) ra[SC.USER_ID] = who;
     if (tags.length) ra[SC.TAGS] = tags;
@@ -457,7 +475,7 @@
     const resource = { "service.name": SOURCE, [SC.SOURCE]: SOURCE, [SC.SOURCE_VERSION]: r.version || null, [SC.BILLING]: options.billing,
       [SC.SESSION_ID]: r.session, [SC.PROJECT_DIR]: r.cwd || null, [SC.REPO]: repo || null, [SC.BRANCH]: r.branch || null,
       [SC.SECRETS_MASKED]: masker ? masker.count : null, [SC.CONTENT]: options.content };
-    return { trace: t, resource, spans: [rootSpan, ...spans] };
+    return { trace: t, resource, spans: [rootSpan, ...guards, ...spans] };
   }
 
   // ---- OTLP JSON Lines (otlp.lines) -----------------------------------------------------------------

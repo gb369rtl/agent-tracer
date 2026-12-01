@@ -39,3 +39,38 @@ README, [Claude Code sessions](../README.md#claude-code-sessions).
   on real sessions (this build may not read a real `~/.claude`); a format change can break them.
 - Advisor-tool iterations (`usage.iterations`, priced under their own model by ccusage since 2026-11) are not split out.
 - Secret patterns are a safety net: a secret of a shape not listed is not caught.
+
+## 2. A guard that stops an interactive coding-agent session
+
+**The gap.** Nothing stops a single interactive Claude Code session at a budget, or breaks a loop of one command:
+
+- Loop non-termination is the second largest bug class among about 200 open Claude Code bugs
+  ([#30150](https://github.com/anthropics/claude-code/issues/30150)); loop reports are closed "not planned":
+  [#35166](https://github.com/anthropics/claude-code/issues/35166) ($500+ over several hours, asking it to "detect
+  repeated/looping request patterns and automatically stop"), [#19699](https://github.com/anthropics/claude-code/issues/19699),
+  [#63863](https://github.com/anthropics/claude-code/issues/63863), [#72417](https://github.com/anthropics/claude-code/issues/72417),
+  [#4277](https://github.com/anthropics/claude-code/issues/4277).
+- Recursive subagents: 50+ levels, 1.2M tokens in 30 minutes ([#68619](https://github.com/anthropics/claude-code/issues/68619)).
+- `--max-budget-usd` is print-mode only and overshot about 8x in a test
+  ([#85400](https://github.com/anthropics/claude-code/issues/85400), [linuxjedi](https://linuxjedi.co.uk/when-the-docs-fall-short-investigating-claude-codes-budget-cap/));
+  gateways cap per key or person per day ([Claude apps gateway](https://code.claude.com/docs/en/claude-apps-gateway-spend-limits.md));
+  hooks receive no cost ([#11008](https://github.com/anthropics/claude-code/issues/11008)).
+- An API key in the environment billed a Max subscriber $1,800+
+  ([claudeissues #37686](https://claudeissues.com/issue/37686-claude-p-suggested-to-max-subscriber-caused-unintended-api-billing-1-800-in-two),
+  [#91777](https://claudeissues.com/issue/91777-claude-p-silently-bills-a-project-env-anthropic-api-key-while-a-valid-subscripti)).
+
+**What agent-tracer does.** `agent-tracer guard install` adds hooks (shown as a diff, asked first, `uninstall` reverses
+it): per-session limits on API-equivalent dollars, tokens and model calls, read from the session's own transcript and
+its subagents'; the same failing call refused after N identical results and the session stopped if asked again; a cap
+on subagent nesting; a warning at session start when an API credential in the environment can bill the session; the
+limits told to the agent at session start ([#81691](https://github.com/anthropics/claude-code/issues/81691)). Its
+refusals are marked in the transcript, so the viewer shows a stopped session as stopped. See the README,
+[The guard for Claude Code](../README.md#the-guard-for-claude-code).
+
+**Still open.**
+- Hooks act at tool calls and prompts: a reply being written, or a turn with no tool call, cannot be cut short, and the
+  transcript lags the conversation, so a limit can be passed by the calls in flight.
+- Not run against a real Claude Code session in this build (the brief forbids running the installed `claude`); it is
+  tested with the documented hook JSON. The wording Claude Code puts around a hook's refusal in the transcript is not
+  documented; the guard's own marker inside it is what the importer looks for.
+- A limit as "% of the 5-hour window" for plan users needs the plan's own usage figures; see the usage-limit explainer.
