@@ -326,7 +326,7 @@ def site_label(real: list[RunSummary], demo: list[RunSummary], demo_day: str) ->
 
 def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
     """Write the site: index.html (about), runs.html, costs.html, run/<trace id>.html, data/costs/*.json and static/."""
-    from . import ui
+    from . import planuse, ui
     from .shared import Ledger
     from .timeline import WEB, page
 
@@ -363,7 +363,8 @@ def build(data: str | Path = DATA, out: str | Path = "_site") -> list[Path]:
             return {**base, "by": by, "status": status, "q": "", "counts": counts, "total": len(everything), "shown": len(shown),
                     "stand_in": sum(r.stand_in for r in shown), "cost": round(add_up(g.cost for g in groups), 8),
                     "unknown_cost_runs": sum(g.unknown_cost_runs for g in groups), "days": sorted({r.day for r in shown}),
-                    "groups": as_dicts(groups), "limits": ui.current_limits(ledgers), "budgets": "replay/data/demo/budgets.json"}
+                    "groups": as_dicts(groups), "limits": ui.current_limits(ledgers), "budgets": "replay/data/demo/budgets.json",
+                    "plan": planuse.explain(shown, {**real.folder.traces(), **demo.folder.traces()})}
 
         real_models, real_days = _models(real.runs), sorted({r.day for r in real.runs})
         replay = {

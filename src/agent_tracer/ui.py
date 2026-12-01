@@ -113,6 +113,7 @@ COSTS = """<!doctype html>
   </table>
   <section class="empty" hidden></section>
   <section class="limits" aria-label="shared limits" hidden></section>
+  <section class="plan" aria-label="plan usage" hidden></section>
 </main>
 <footer class="foot">
   <span class="source num"></span>
@@ -162,7 +163,7 @@ class Viewer:
 
     def costs(self, by: str = "customer", status: str | None = None, q: str | None = None) -> dict[str, Any]:
         """The runs that pass the filters, added up per customer, user or day."""
-        from . import spend
+        from . import planuse, spend
 
         self.refresh()
         runs = summaries(self.folder, stale_after=self.stale_after)
@@ -176,6 +177,7 @@ class Viewer:
             "stand_in": sum(r.stand_in for r in shown), "cost": round(add_up(g.cost for g in groups), 8),
             "unknown_cost_runs": sum(g.unknown_cost_runs for g in groups), "days": sorted({r.day for r in shown}),
             "groups": spend.as_dicts(groups), "limits": self.limits(), "budgets": str(self.budgets),
+            "plan": planuse.explain(shown, self.folder.traces()),
         }
 
     def limits(self) -> list[dict[str, Any]]:

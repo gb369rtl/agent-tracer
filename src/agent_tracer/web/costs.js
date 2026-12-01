@@ -135,6 +135,37 @@ window.AgentTracerViews.costs = (signal) => {
         `<td class="n">${r.left != null ? usd(Math.max(r.left, 0)) : ""}</td></tr>`).join("") + `</tbody></table>`;
   }
 
+
+  // how a plan's usage limits were used, for coding agents' sessions not billed to an API key: graphite, not the pen
+  // (there is no dollar limit here, only shares of windows whose real size Anthropic does not publish)
+  function plan() {
+    const box = $(".plan"), p = data.plan;
+    if (!box) return;
+    if (!p || !(p.windows || []).length) { box.hidden = true; return; }
+    box.hidden = false;
+    const runHref = (trace) => L ? L.href(`run/${trace}`) : `run/${trace}${R ? ".html" : ""}`;
+    const when = (ms) => new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+    const share = (x) => (x == null ? "" : pct(x));
+    const shown = [...p.windows].reverse().slice(0, 30), older = p.windows.length - shown.length;
+    const top = (w) => w.top.map((t) => `<li><a href="${esc(runHref(t.trace_id))}">${esc(t.prompt || "a prompt with no text kept")}</a> ` +
+      `<span class="num">${share(t.share)}</span> <span class="of">${usd(t.usd)} · ${int(t.tokens)} tokens · ${plural(t.calls, "call")}</span></li>`).join("");
+    const flagged = p.days.filter((d) => d.flags.length);
+    const days = [...p.days].reverse().slice(0, 30);
+    box.innerHTML = `<h2>Plan usage <small>${plural(p.runs, "coding-agent run")} not billed to an API key, in 5-hour windows and weeks</small></h2>` +
+      `<p class="plan-note">${esc(p.note)}${flagged.length ? ` <b>${plural(flagged.length, "day")} cost more per prompt or wrote more to the cache than the days before: marked below.</b>` : ""}</p>` +
+      `<table class="runs shared windows"><thead><tr><th class="l" scope="col">5-hour window</th><th class="c-calls" scope="col">calls</th><th scope="col">prompts</th>` +
+      `<th scope="col">API-equivalent</th><th scope="col">tokens</th><th scope="col">of its week</th><th class="l" scope="col">the prompts that took the most</th></tr></thead><tbody>` +
+      shown.map((w) => `<tr><td class="l num">${esc(when(w.start_ms))}–${esc(new Date(w.end_ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false }))}</td>` +
+        `<td class="n c-calls">${int(w.calls)}</td><td class="n">${int(w.prompts)}</td><td class="n">${usd(w.usd)}${w.unpriced ? ` <span class="of" title="${plural(w.unpriced, "call")} on a model with no price">+?</span>` : ""}</td>` +
+        `<td class="n">${int(w.tokens)}</td><td class="n">${share(w.week_share)}</td><td class="l"><ol class="top">${top(w)}</ol></td></tr>`).join("") +
+      (older ? `<tr class="more"><td class="l" colspan="7">and ${plural(older, "earlier window")}</td></tr>` : "") + `</tbody></table>` +
+      `<table class="runs shared days"><thead><tr><th class="l" scope="col">day (UTC)</th><th scope="col">prompts</th><th scope="col">API-equivalent</th>` +
+      `<th scope="col">per prompt</th><th scope="col">cache writes</th><th class="l" scope="col">against the days before</th></tr></thead><tbody>` +
+      days.map((d) => `<tr${d.flags.length ? ' class="flagged"' : ""}><td class="l num">${esc(d.day)}</td><td class="n">${int(d.prompts)}</td><td class="n">${usd(d.usd)}</td>` +
+        `<td class="n">${usd(d.usd_per_prompt)}</td><td class="n">${pct(d.write_share)}</td><td class="l">${esc(d.flags.map((f) => f.text).join("; "))}</td></tr>`).join("") +
+      `</tbody></table>`;
+  }
+
   function source() {
     if (R) {
       $(".source").innerHTML = `${plural(data.files, "file")} · ${plural(data.spans, "span")} · in the replay this is not live; <a href="${esc(R.quick_start)}">run it yourself</a>`;
@@ -148,7 +179,7 @@ window.AgentTracerViews.costs = (signal) => {
     document.querySelector(".costs th.c-key").textContent = KEYS[by];
     document.querySelector(".costs th.c-others").textContent = OTHERS[by];
     $(".costs tbody").innerHTML = data.groups.map(row).join("");
-    foot(); summary(); filters(); empty(); limits(); source();
+    foot(); summary(); filters(); empty(); limits(); plan(); source();
   }
 
   // ---- reading again, with the current filters ------------------------------------
