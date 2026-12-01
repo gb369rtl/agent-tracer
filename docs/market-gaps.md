@@ -92,3 +92,25 @@ run's verdict, in the index, in `agent-tracer show`, and across runs with `agent
 - Near-duplicate searches (47 greps in one session, per the same post) and hidden background calls (agent summaries,
   #86879) are not looked for: the transcript does not mark background calls.
 - The thresholds (3 repeats, 10,000 tokens, 5 subagents) are judgements, not measured against real sessions.
+
+## 4. Where a plan's usage limit went
+
+**The gap.** The loudest demand in the space: [#16157](https://github.com/anthropics/claude-code/issues/16157) (697
+reactions, 1,502 comments), [#38335](https://github.com/anthropics/claude-code/issues/38335) (476: "the usage limit is now
+hit within 1-2 hours instead of the usual full 5-hour window", "jumps from 21% to 100% usage on a single prompt"),
+[#45756](https://github.com/anthropics/claude-code/issues/45756), [#41930](https://github.com/anthropics/claude-code/issues/41930);
+requests for usage data a tool can read ([#13585](https://github.com/anthropics/claude-code/issues/13585),
+[#21943](https://github.com/anthropics/claude-code/issues/21943)); Codex's per-token limit cost "jumped ~10-20x", proven
+from its session logs ([openai/codex#28879](https://github.com/openai/codex/issues/28879)). `/usage` keeps no history
+beyond its window; ccusage's blocks are "not accurate" ([ccusage#483](https://github.com/ccusage/ccusage/issues/483)).
+
+**What agent-tracer does.** For sessions not billed to an API key: 5-hour windows and weeks with each prompt's share
+(subagents counted to the prompt that started them), days flagged when the price per prompt or the cache-write share
+jumps; and, with `agent-tracer statusline` recording Claude Code's own `rate_limits`, the share of the window per
+API-equivalent dollar by day, flagged when it jumps. On the costs page (site included) and `agent-tracer limits`.
+
+**Still open.**
+- How the plan weighs tokens is not published; shares are by API-equivalent price, which may not be how the plan counts.
+- Windows from transcripts alone are approximations of Claude's; only the status line's `resets_at` gives the real ones,
+  and only for sessions run with it. Usage from other devices or claude.ai is not in these files.
+- Codex's own `rate_limits` events (in its session logs) are read with Codex sessions, below.
