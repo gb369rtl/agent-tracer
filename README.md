@@ -121,7 +121,7 @@ except RunStopped as stop:
     answer = f"I stopped before finishing ({stop.limit} limit)."
 ```
 
-**The model function** can return a raw response from the Anthropic, OpenAI, OpenRouter or Gemini SDK, or an agentllm `Response`: usage is read from any of them. It can be a plain function, an `async def`, or a generator for streaming (sync or async). For a stream, usage comes from the generator's return value (for example the Anthropic SDK's `stream.get_final_message()`) or from the last chunk that carries it (OpenAI with `stream_options={"include_usage": True}`); a stream that ends with no usage is an error, never a silent zero. Options: `provider=` when the model id has no `provider:` prefix; `tools=` and `system=` when they are not arguments; `count_tokens=` for an exact input count; `pricing={"batch": True}` (or `"inference_geo": "us"`, `"fast": True`, `"cache_ttl": "1h"`).
+**The model function** can return a raw response from the Anthropic, OpenAI, OpenRouter or Gemini SDK, or an agentllm `Response`: usage is read from any of them. A model on your own server (`provider="local"`, or agentllm's `local:` provider) costs nothing: its calls are recorded as `local`, $0, and a dollar limit lets them through. It can be a plain function, an `async def`, or a generator for streaming (sync or async). For a stream, usage comes from the generator's return value (for example the Anthropic SDK's `stream.get_final_message()`) or from the last chunk that carries it (OpenAI with `stream_options={"include_usage": True}`); a stream that ends with no usage is an error, never a silent zero. Options: `provider=` when the model id has no `provider:` prefix; `tools=` and `system=` when they are not arguments; `count_tokens=` for an exact input count; `pricing={"batch": True}` (or `"inference_geo": "us"`, `"fast": True`, `"cache_ttl": "1h"`).
 
 **Tools** take a `call_id=` keyword that is recorded and not passed on. Pass `loop_check=False` for a tool that is meant to be polled.
 
@@ -244,6 +244,8 @@ Everything is optional. Keys come only from the environment and are never writte
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | empty, empty, `https://cloud.langfuse.com` | For `AGENT_TRACER_EXPORT=langfuse` or `export.langfuse()`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | `http://localhost:4318` | For `AGENT_TRACER_EXPORT=otlp` or `export.otlp()`. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | empty | Used only by `agent-tracer demo --model provider:model`. Nothing else here calls a model. |
+| `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_API_KEY` | `http://localhost:11434/v1` (Ollama), empty | For `demo --model local:<model>`: a model on your own server (Ollama, LM Studio, llama.cpp, vLLM). Its calls cost nothing: the ledger records them as `local`, the viewer says "local model, no API cost", and a dollar limit lets them through. The key is optional. If no server answers, the demo says so before it starts. |
+| `COMPAT_LLM_BASE_URL`, `COMPAT_LLM_API_KEY` | empty | For `demo --model compat:<model>`: any other OpenAI-compatible endpoint, such as a gateway. Its price is unknown unless the table has the model. |
 | `AGENT_TRACER_BUDGETS` | `<runs>/budgets.sqlite` | The shared budgets file that `SharedBudget()` (with no path), `agent-tracer budgets` and the viewer's costs page use. |
 | `AGENT_TRACER_PORT` | `8040` | The host port compose publishes the viewer on (on 127.0.0.1). |
 | `AGENT_TRACER_LOG_LEVEL` | `warning` | The viewer's server log level. |
@@ -264,7 +266,7 @@ Everything is optional. Keys come only from the environment and are never writte
 |---|---|---|
 | The demo's agent | the scripted stand-in, priced as Claude Opus 5.5 (`claude-opus-5-5`); every page marks it | none: it is offline by design |
 | The guard's cheaper model in the demo | Claude Haiku 5.5 (`claude-haiku-5-5`) | any `provider:model` as `Budget(downgrade_to=...)` |
-| `demo --model` (one real run) | none until you name one, e.g. `anthropic:claude-opus-5-5` or `anthropic:claude-haiku-5-5` | `openai:<model id>`, `gemini:<model id>`, `openrouter:<vendor>/<model id>` |
+| `demo --model` (one real run) | none until you name one, e.g. `anthropic:claude-opus-5-5` or `anthropic:claude-haiku-5-5` | `openai:<model id>`, `gemini:<model id>`, `openrouter:<vendor>/<model id>`, `local:<model>` (your own server, no API cost), `compat:<model>` |
 | The price table | Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 and Opus 5 | OpenAI GPT-6.2 Astra, 6.2 Sol, 6.1 Terra, 6 Luna, 5.5, 5.4, 5.4 mini and 5.4 nano; Gemini 4 Carbon, 4 Argon, 4 Neon, 4 Hydrogen, 3.8 Flash, 3.5 Flash-Lite, 3.1 Pro preview, 3 Flash preview and 2.5 Flash-Lite; OpenRouter's own prices for those and the Claude models. OpenRouter calls carry their own exact cost, which wins. Any other model's cost is unknown |
 
 There is no checker or judge role in this project.

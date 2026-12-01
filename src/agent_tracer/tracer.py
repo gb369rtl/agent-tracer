@@ -378,6 +378,8 @@ class _ModelCall:
             span.set_attribute(sc.FINISH_REASONS, [str(reply.finish_reason)])
         if usd is not None:
             span.set_attribute(sc.COST_USD, round(usd, 8))
+        if source == "local":
+            span.set_attribute(sc.BILLING, "local")
         if run.tracer.capture != "no_content":
             run.tracer.attach(span, {sc.OUTPUT_MESSAGES: msg.output_messages(result, reply.finish_reason)})
         run.steps += 1

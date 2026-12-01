@@ -242,7 +242,8 @@ def summarize(spans: list[SpanData], service: str = "", resource: dict[str, Any]
         user=user, customer=customer, tags=tags, day=utc_day(start),
         unexplained_tokens=sum(int(s.attrs.get(sc.UNEXPLAINED_TOKENS, 0)) for s in calls),
         unexplained_max=round(add_up(float(s.attrs.get(sc.UNEXPLAINED_MAX_USD, 0.0)) for s in calls), 8),
-        source=str((resource or {}).get(sc.SOURCE) or ""), billing=str((resource or {}).get(sc.BILLING) or ""),
+        source=str((resource or {}).get(sc.SOURCE) or ""),
+        billing=str((resource or {}).get(sc.BILLING) or ("local" if calls and all(s.attrs.get(sc.COST_SOURCE) == "local" for s in calls) else "")),
         parent=str(ra.get(sc.PARENT_RUN) or ""), depth=int(ra.get(sc.DEPTH) or 0),
     )
     summary.stop = _stop_words(summary, spans, guards)
@@ -480,6 +481,8 @@ def verdict(v: RunView, quiet: float = 0.0) -> str:
         text = f"{SOURCES.get(v.source, v.source)} {'subagent (' + v.agent + ')' if v.parent else 'session'}: {v.steps} model calls"
         text += f" for {_money(v.cost)} at API list prices" if v.cost is not None else ""
         text += BILLED.get(v.billing, BILLED["unknown"])
+    elif reason == "completed" and v.billing == "local":
+        text = f"Completed in {v.steps} model calls on a local model, no API cost."
     elif reason == "completed":
         share = f" ({v.cost / v.budget_usd:.0%} of the ${v.budget_usd:.2f} budget)" if v.budget_usd and v.cost is not None else ""
         text = f"Completed in {v.steps} model calls for {_money(v.cost)}{share}."

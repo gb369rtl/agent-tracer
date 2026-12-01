@@ -333,7 +333,8 @@
       unexplained_tokens: calls.reduce((n, s) => n + toInt(at(s.attrs, SC.UNEXPLAINED_TOKENS, 0)), 0),
       unexplained_max: round(fsum(calls.map((s) => float(at(s.attrs, SC.UNEXPLAINED_MAX_USD, 0)))), 8),
       source: truthy(at(resource || {}, SC.SOURCE, null)) ? pyStr(resource[SC.SOURCE]) : "",
-      billing: truthy(at(resource || {}, SC.BILLING, null)) ? pyStr(resource[SC.BILLING]) : "",
+      billing: truthy(at(resource || {}, SC.BILLING, null)) ? pyStr(resource[SC.BILLING])
+        : calls.length && calls.every((s) => s.attrs[SC.COST_SOURCE] === "local") ? "local" : "",
       parent: truthy(ra[SC.PARENT_RUN]) ? pyStr(ra[SC.PARENT_RUN]) : "", depth: truthy(ra[SC.DEPTH]) ? toInt(ra[SC.DEPTH]) : 0,
     };
     r.stop = stopWords(r, spans, guards);
@@ -542,6 +543,8 @@
       text = `${at(SOURCES, v.source, v.source)} ${v.parent ? "subagent (" + v.agent + ")" : "session"}: ${pyStr(v.steps)} model calls`;
       text += v.cost != null ? ` for ${money(v.cost)} at API list prices` : "";
       text += at(BILLED, v.billing, BILLED.unknown);
+    } else if (reason === "completed" && v.billing === "local") {
+      text = `Completed in ${pyStr(v.steps)} model calls on a local model, no API cost.`;
     } else if (reason === "completed") {
       const share = truthy(v.budget_usd) && v.cost != null ? ` (${percent(v.cost / v.budget_usd)} of the $${fixed(v.budget_usd, 2)} budget)` : "";
       text = `Completed in ${pyStr(v.steps)} model calls for ${money(v.cost)}${share}.`;
