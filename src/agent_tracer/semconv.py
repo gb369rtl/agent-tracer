@@ -128,3 +128,5 @@ PARENT_RUN = "agent_tracer.run.parent"  # run: the trace id of the run that star
 DEPTH = "agent_tracer.run.depth"  # run: how many runs up its parent chain goes
 CHILD_RUN = "agent_tracer.child.trace_id"  # tool call: the run it started (the Agent tool's subagent)
 PROMPTS = "agent_tracer.run.prompts"  # run: the prompts in it
+FINDINGS = "agent_tracer.findings"  # run: waste and loops found in it, as JSON (coding/waste.py)
+WASTE_USD = "agent_tracer.waste.usd"  # run: what those cost, where priced

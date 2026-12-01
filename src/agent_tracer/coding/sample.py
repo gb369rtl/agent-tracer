@@ -27,6 +27,8 @@ SESSION_A = "5f2c1e9a-3b7d-4c8e-9a1f-0d2b6e4c8a17"
 SESSION_B = "9c4b7a12-6e3f-4d21-8b5a-2f7e9c1d3a64"
 SESSION_C = "e1d8f4b2-7a5c-4e93-b6d0-3c9a2f8e1b75"
 SESSION_D = "b7e3a9d1-2c4f-4b8a-9e6d-5f1a3c7b9d20"
+SESSION_E = "c2f8d6a4-9b1e-4c7d-8a3f-6e2b4d9c1a58"
+FANOUT = [f"f{i}e2b4d9c1a58{i:02d}" for i in range(7)]
 AGENT = "a3f9c2e1b7d04a68"
 DAY = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
 
@@ -283,6 +285,31 @@ def session_d(root: Path) -> Path:
     return w.write(root / PROJECT_DIR / f"{SESSION_D}.jsonl")
 
 
+def session_e(root: Path) -> list[Path]:
+    """A fan-out: seven Explore subagents started at once to look at one small question each."""
+    w = _Writer(SESSION_E, "main")
+    t = DAY + timedelta(hours=3)
+    w.prompt(t, "Survey how each service handles retries.")
+    t += timedelta(seconds=4)
+    blocks = [_tool(f"toolu_01F{i}", "Agent", description=f"Retries in service {i}", prompt=f"How does service {i} retry?", subagent_type="Explore")
+              for i in range(7)]
+    w.response(t, "msg_01Z0shop", "req_011Z0shop", OPUS, _usage(6, write_1h=3000, read=18000, out=600), blocks, gap_ms=40)
+    files = []
+    for i, agent in enumerate(FANOUT):
+        sub = _Writer(SESSION_E, "main", sidechain=True, agent_id=agent)
+        st = t + timedelta(seconds=1 + i * 0.2)
+        sub.prompt(st, f"How does service {i} retry?")
+        sub.response(st + timedelta(seconds=6), f"msg_01X{i}shop", f"req_011X{i}shop", HAIKU, _usage(4, write_5m=6000 + 500 * i, out=180),
+                     [_text(f"Service {i} retries three times with backoff.")], stop="end_turn")
+        files.append(sub.write(root / PROJECT_DIR / SESSION_E / "subagents" / f"agent-{agent}.jsonl"))
+        w.result(st + timedelta(seconds=7), f"toolu_01F{i}", [{"type": "text", "text": f"Service {i} retries three times with backoff."}],
+                 tool_use_result={"status": "completed", "agentId": agent, "totalTokens": 6184 + 500 * i, "totalToolUseCount": 0})
+    t += timedelta(seconds=20)
+    w.response(t, "msg_01Z1shop", "req_011Z1shop", OPUS, _usage(6, write_1h=1500, read=21000, out=300),
+               [_text("All seven retry three times with backoff.")], stop="end_turn")
+    return [w.write(root / PROJECT_DIR / f"{SESSION_E}.jsonl"), *files]
+
+
 def write(root: str | Path) -> list[Path]:
     """Write the sample sessions under `root` as Claude Code's `projects` folder holds them; return the files."""
     root = Path(root)
@@ -290,4 +317,5 @@ def write(root: str | Path) -> list[Path]:
     files.append(session_b(root))
     files.append(session_c(root))
     files.append(session_d(root))
+    files += session_e(root)
     return files

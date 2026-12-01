@@ -39,10 +39,10 @@ from typing import Any
 
 from ..costs import Reply, Tokens, cost
 from .claude_code import ns_of, utc_date
+from .waste import READ_ONLY
 
 STATE_ENV = "AGENT_TRACER_STATE"
 MARK = "agent-tracer guard"
-READ_ONLY = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "TodoRead", "WebSearch", "WebFetch", "ToolSearch"})
 SPAWN = frozenset({"Agent", "Task"})
 API_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart")

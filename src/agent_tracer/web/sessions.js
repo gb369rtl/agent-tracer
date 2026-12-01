@@ -15,6 +15,7 @@
     PROJECT_DIR: "agent_tracer.project.dir", REPO: "vcs.repository.name", BRANCH: "vcs.ref.head.name",
     SECRETS_MASKED: "agent_tracer.masked.secrets", CONTENT: "agent_tracer.content", CACHE_WRITE_1H: "agent_tracer.usage.cache_write_1h.input_tokens",
     FAST: "agent_tracer.request.fast", PROMPT_ID: "agent_tracer.prompt.id", CHILD_RUN: "agent_tracer.child.trace_id", PROMPTS: "agent_tracer.run.prompts",
+    FINDINGS: "agent_tracer.findings", WASTE_USD: "agent_tracer.waste.usd",
   });
 
   // ---- SHA-256, for ids made from content (otlp.py's digest) -----------------------------------------
@@ -323,6 +324,109 @@
     }
   }
 
+
+  // ---- waste and loops in a session (coding/waste.py, line for line) ------------------------------------
+  const READ_ONLY = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "TodoRead", "WebSearch", "WebFetch", "ToolSearch"]);
+  const WRITERS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+  const AT_LEAST = 3, BIG_WRITE = 10000, SUBAGENTS = 5;
+  const commas = (s) => s.replace(/^(-?)(\d+)/, (_, sign, n) => sign + n.replace(/\B(?=(\d{3})+(?!\d))/g, ","));
+  const money = (x) => (x == null ? "an unknown amount" : x >= 1 ? "$" + commas(T.fixed(x, 2)) : "$" + T.fixed(x, 4));
+  const ints = (n) => commas(String(n));
+  const totalOf = (xs) => (xs.some((x) => x == null) ? null : T.round(T.fsum(xs), 8));
+  const codepoints = (s) => { let n = 0; for (const _ of s) n += 1; return n; };
+  function short(text, n = 60) {
+    if (text.length <= n) return text;
+    const cps = [...text];
+    return cps.length <= n ? text : cps.slice(0, n).join("") + "…";
+  }
+  function what(t) {
+    if (isDict(t.args)) {
+      for (const field of ["command", "file_path", "pattern", "url", "path", "query"]) {
+        const v = t.args[field];
+        if (isStr(v) && v.trim()) return `${t.name} \`${short(v.trim())}\``;
+      }
+    }
+    return `${t.name} (with the same arguments)`;
+  }
+  function costOf(steps, calls) {
+    const picked = [...new Set(steps)].sort((a, b) => a - b).filter((s) => s > 0 && s <= calls.length).map((s) => calls[s - 1]);
+    return [totalOf(picked.map((c) => c.usd)), picked.reduce((n, c) => n + c.tokens, 0)];
+  }
+  function findWaste(calls, tools, prices) {
+    const out = [];
+    const failed = new Map();
+    for (const t of tools) if (t.is_error) { const k = t.name + "\u0000" + t.key; if (!failed.has(k)) failed.set(k, []); failed.get(k).push(t); }
+    for (const same of failed.values()) {
+      if (same.length < AT_LEAST) continue;
+      const [usd, tokens] = costOf(same.slice(1).map((t) => t.step), calls);
+      out.push({ kind: "retry_storm", usd, tokens, steps: same.map((t) => t.step),
+        text: `Retry storm: ${what(same[0])} failed ${same.length} times; the ${same.length - 1} retries cost ${money(usd)} and ${ints(tokens)} tokens.` });
+    }
+    let streak = [];
+    const close = () => {
+      if (streak.length < AT_LEAST) return;
+      const [usd, tokens] = costOf(streak.slice(1).map((t) => t.step), calls);
+      out.push({ kind: "loop", usd, tokens, steps: streak.map((t) => t.step),
+        text: `Loop: ${what(streak[0])} got the same result ${streak.length} times in a row; the ${streak.length - 1} repeats cost ${money(usd)} and ${ints(tokens)} tokens.` });
+    };
+    for (const t of tools) {
+      if (t.is_error) { close(); streak = []; continue; }
+      const same = streak.length > 0 && t.name === streak[0].name && t.key === streak[0].key;
+      if (READ_ONLY.has(t.name) && !same) continue;
+      if (same && t.result === streak[0].result) streak.push(t);
+      else { close(); streak = [t]; }
+    }
+    close();
+    const seen = new Map(), extra = new Map();
+    for (const t of tools) {
+      const path = isDict(t.args) ? t.args.file_path : undefined;
+      if (!isStr(path)) continue;
+      if (WRITERS.has(t.name)) { for (const [k, r] of [...seen]) if (r.args.file_path === path) seen.delete(k); }
+      else if (t.name === "Read" && !t.is_error) {
+        if (seen.has(t.key)) { if (!extra.has(path)) extra.set(path, []); extra.get(path).push(t); } else seen.set(t.key, t);
+      }
+    }
+    for (const [path, again] of extra) {
+      let tokens = 0;
+      const parts = [];
+      for (const t of again) {
+        const n = Math.floor(t.chars / 4);
+        tokens += n;
+        const c = t.step > 0 && t.step <= calls.length ? calls[t.step - 1] : null;
+        const row = c ? priceRow(prices, "anthropic", c.model, c.day) : null;
+        const later = calls.filter((x) => x.step > t.step).length;
+        const w5 = row ? row.cache_write_5m : null, rd = row ? row.cache_read : null;
+        parts.push(w5 == null || rd == null ? null : n * (w5 + rd * later) / 1000000);
+      }
+      const usd = totalOf(parts), k = again.length;
+      out.push({ kind: "repeated_reads", usd, tokens, steps: again.map((t) => t.step),
+        text: `Repeated reads: ${short(path)} was read ${k + 1} times with nothing written to it in between; the ${k} re-read${k !== 1 ? "s" : ""} ` +
+          `added about ${ints(tokens)} tokens to the context, about ${money(usd)} as ${k !== 1 ? "each was" : "it was"} cached and read again by every later call.` });
+    }
+    for (let i = 1; i < calls.length; i++) {
+      const prev = calls[i - 1], c = calls[i];
+      if (c.write < BIG_WRITE || c.read >= c.write) continue;
+      const gap = Math.floor((c.start - prev.end) / 1000), ttl = c.write_long ? 3600 : 300;
+      if (gap <= ttl) continue;
+      const row = priceRow(prices, "anthropic", c.model, c.day);
+      const lc = row ? row.long_context : null, cls = lc && c.tokens > lc.above ? lc : row;
+      const w5 = cls ? cls.cache_write_5m : null, w1 = cls ? cls.cache_write_1h : null, rd = cls ? cls.cache_read : null;
+      const usd = w5 == null || w1 == null || rd == null ? null : T.round((c.write_long * (w1 - rd) + (c.write - c.write_long) * (w5 - rd)) / 1000000, 8);
+      out.push({ kind: "idle_cache", usd, tokens: c.write, steps: [c.step],
+        text: `Idle cache expiry: after ${Math.floor(gap / 60)} min with no call, model call ${c.step} wrote ${ints(c.write)} tokens back to the ` +
+          `cache, whose ${c.write_long ? "1-hour" : "5-minute"} lifetime had passed: ${money(usd)} more than reading them.` });
+    }
+    return out;
+  }
+  function manySubagents(children) {  // [start, cost, tokens]
+    if (children.length <= SUBAGENTS) return null;
+    const after = [...children].sort((a, b) => a[0] - b[0]).slice(SUBAGENTS);
+    const usd = totalOf(after.map((c) => c[1])), tokens = after.reduce((n, c) => n + c[2], 0);
+    return { kind: "subagents", usd, tokens, steps: [],
+      text: `Many subagents: ${children.length} were started from this session; the ${after.length} after the fifth cost ${money(usd)} and ${ints(tokens)} tokens.` };
+  }
+  const wasteUsd = (found) => T.round(T.fsum(found.filter((f) => f.usd != null).map((f) => f.usd)), 8);
+
   // ---- runs as spans ------------------------------------------------------------------------------
   function relate(runs) {
     const byLink = new Map(), mains = new Map();
@@ -365,15 +469,27 @@
   function toTraces(runs, options, stats, tables) {
     relate(runs);
     const ordered = [...runs].sort((a, b) => depth(a) - depth(b) || (a.first || 0) - (b.first || 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    const traces = [], unpriced = new Set();
+    const traces = [], unpriced = new Set(), kept = [];
     for (const r of ordered) {
       if (!r.calls.length && !r.prompts.length) continue;
       const masker = options.content === "masked" ? new Masker(tables.secrets) : null;
       traces.push(trace(r, options, masker, unpriced, stats, tables));
+      kept.push(r);
       stats.runs += 1;
       stats.subagents += r.main ? 0 : 1;
       if (masker) stats.secrets += masker.count;
     }
+    kept.forEach((r, i) => {  // many subagents from one session: known once every run is priced
+      const t = traces[i];
+      const children = traces.filter((c) => c.spans[0].attrs[SC.PARENT_RUN] === t.trace).map((c) => c.spans[0]);
+      const many = manySubagents(children.map((c) => [c.start, c.attrs[SC.RUN_COST_USD] ? c.attrs[SC.RUN_COST_USD].x : null,
+        c.attrs[SC.INPUT_TOKENS] + c.attrs[SC.OUTPUT_TOKENS]]));
+      const found = many ? [...r.findings, many] : r.findings;
+      if (found.length) {
+        t.spans[0].attrs[SC.FINDINGS] = JSON.stringify(found);
+        t.spans[0].attrs[SC.WASTE_USD] = new D(wasteUsd(found));
+      }
+    });
     stats.unpriced = [...unpriced].sort();
     const costs = [];
     for (const t of traces) for (const s of t.spans) if (s.attrs[SC.COST_USD] !== undefined) costs.push(s.attrs[SC.COST_USD].x);
@@ -390,7 +506,7 @@
     let known = true, tokensIn = 0, tokensOut = 0, toolCalls = 0;
     const prompts = [...r.prompts].sort((a, b) => a[0] - b[0]);
     let pAt = 0, prompt = null;
-    const told = new Set();
+    const told = new Set(), asked = [], used = [];  // asked and used: for the waste and loops in it
     r.calls.forEach((call, idx) => {
       const n = idx + 1, lineNo = r.call_line[idx];
       while (pAt < prompts.length && prompts[pAt][0] < lineNo) { prompt = prompts[pAt][1]; pAt += 1; }
@@ -434,17 +550,28 @@
         if (parts.length) a[SC.OUTPUT_MESSAGES] = JSON.stringify([{ role: "assistant", parts }]);
       }
       spans.push({ trace: t, span: sid, parent: rootId, name: `chat ${call.model}`, start, end: Math.max(call.last, start), attrs: a, error: false });
+      asked.push({ step: n, model: call.model, start, end: Math.max(call.last, start), tokens: inp + out, read, write, write_long: long, usd, day: utcDate(call.last) });
       for (const [b, at] of call.blocks) {
         if (b.type !== "tool_use") continue;
         toolCalls += 1;
         const tid = strOr(b.id), name = strOr(b.name) || "tool", res = r.results.get(tid);
         const ta = { [SC.OPERATION]: SC.OP_EXECUTE_TOOL, [SC.TOOL_NAME]: name, [SC.TOOL_CALL_ID]: tid, [SC.TOOL_TYPE]: "function" };
-        ta[SC.TOOL_ARGUMENTS] = options.content === "masked" ? JSON.stringify(args(masker, b.input === undefined ? null : b.input)) : hashed(b.input === undefined ? null : b.input);
+        const input = b.input === undefined ? null : b.input;
+        let keptArgs = null, key;
+        if (options.content === "masked") {
+          keptArgs = args(masker, input);
+          ta[SC.TOOL_ARGUMENTS] = JSON.stringify(keptArgs);
+          key = canonical(keptArgs);
+        } else key = ta[SC.TOOL_ARGUMENTS] = hashed(input);
+        let kept = null, chars = 0;
         if (res) {
           const text = textOf(res.content);
-          ta[SC.TOOL_RESULT] = options.content === "masked" ? JSON.stringify(masked(masker, text, RESULT_MAX)) : hashed(text);
+          chars = codepoints(text);
+          kept = options.content === "masked" ? masked(masker, text, RESULT_MAX) : hashed(text);
+          ta[SC.TOOL_RESULT] = options.content === "masked" ? JSON.stringify(kept) : kept;
           if (res.is_error) ta[SC.ERROR_TYPE] = "tool_error";
         }
+        used.push({ step: n, name, key, args: keptArgs, is_error: !!(res && res.is_error), result: kept, chars });
         let linked = null;
         for (const [c, tool] of r.links) if (tool === tid) { linked = c; break; }
         if (linked !== null) ta[SC.CHILD_RUN] = traceId(SOURCE, r.session, "agent", linked);
@@ -471,6 +598,7 @@
     if (who) ra[SC.USER_ID] = who;
     if (tags.length) ra[SC.TAGS] = tags;
     if (r.parent) { ra[SC.PARENT_RUN] = r.parent.trace; ra[SC.DEPTH] = depth(r); }
+    r.findings = findWaste(asked, used, tables.prices);
     const rootSpan = { trace: t, span: rootId, parent: "", name: `invoke_agent ${r.agent_type}`, start: first, end: last, attrs: ra, error: false };
     const resource = { "service.name": SOURCE, [SC.SOURCE]: SOURCE, [SC.SOURCE_VERSION]: r.version || null, [SC.BILLING]: options.billing,
       [SC.SESSION_ID]: r.session, [SC.PROJECT_DIR]: r.cwd || null, [SC.REPO]: repo || null, [SC.BRANCH]: r.branch || null,
