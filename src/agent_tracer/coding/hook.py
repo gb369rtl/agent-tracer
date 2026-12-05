@@ -250,6 +250,7 @@ def handle(event: dict[str, Any], limits: Limits, root: Path | None = None, env:
     agent = str(event.get("agent_id") or "")
     with State(session, root) as state:
         d = state.data
+        d["limits"] = {"usd": limits.usd, "tokens": limits.tokens, "steps": limits.steps, "repeats": limits.repeats, "depth": limits.depth}
         state.read(event.get("transcript_path"))
         if name == "SessionStart":
             return _session_start(state, event, limits, env)
