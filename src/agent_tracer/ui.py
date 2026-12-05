@@ -6,7 +6,7 @@
     /costs             cost added up by customer, by user or by day, with run counts and tokens
     /run/{trace id}    one run's timeline (the Chart Recorder page), updating while the run is written
     /api/runs          the index as JSON; ?status=stopped&q=search narrows it
-    /api/costs         the breakdown as JSON; ?by=customer|user|day, and ?status= and ?q= as for /api/runs
+    /api/costs         the breakdown as JSON; ?by=customer|user|day|repo|branch, and ?status= and ?q= as for /api/runs
     /api/run/{trace}   one run's view as JSON
     /healthz           {"status": "ok", ...}
 
@@ -29,6 +29,7 @@ from typing import Any
 from . import __version__
 from .runfiles import Folder
 from .runview import STALE_AFTER, STATUSES, RunNotFound, summaries, view_of
+from .spend import BY
 from .sums import add_up
 from .timeline import WEB, page
 
@@ -117,7 +118,7 @@ COSTS = """<!doctype html>
 </main>
 <footer class="foot">
   <span class="source num"></span>
-  <span class="keys">days are UTC · <kbd>/</kbd> search <kbd>C</kbd><kbd>U</kbd><kbd>D</kbd> customer, user, day</span>
+  <span class="keys">days are UTC · <kbd>/</kbd> search <kbd>C</kbd><kbd>U</kbd><kbd>D</kbd><kbd>R</kbd><kbd>B</kbd> customer, user, day, repo, branch</span>
 </footer>
 <script>window.COSTS = {data}; window.STATUSES = {statuses};{replay}</script>
 <script src="{static}costs.js"></script>
@@ -229,19 +230,19 @@ def create_app(runs: str | Path, *, interval: float = 0.5, stale_after: float = 
         return viewer.index(status, q)
 
     def _by(by: str) -> str:
-        if by not in ("customer", "user", "day"):
-            raise HTTPException(400, "by is one of customer, user, day")
+        if by not in BY:
+            raise HTTPException(400, f"by is one of {', '.join(BY)}")
         return by
 
     @api.get("/costs", response_class=HTMLResponse)
     def costs_page(by: str = Query("customer"), status: str | None = Query(None), q: str | None = Query(None)) -> str:
-        by = by if by in ("customer", "user", "day") else "customer"
+        by = by if by in BY else "customer"
         status = status if status in STATUSES else None
         data = json.dumps(viewer.costs(by, status, q)).replace("</", "<\\/")
         return COSTS.format(where=html.escape(str(viewer.folder.path)), data=data, statuses=json.dumps(STATUSES), **SERVED_PAGE)
 
     @api.get("/api/costs")
-    def costs_json(by: str = Query("customer", description="customer, user or day (UTC)"),
+    def costs_json(by: str = Query("customer", description="customer, user, day (UTC), repo or branch"),
                    status: str | None = Query(None, description=f"one of {', '.join(STATUSES)}"),
                    q: str | None = Query(None, description="as for /api/runs; also customer:X user:X tag:X day:YYYY-MM-DD")):
         if status and status not in STATUSES:

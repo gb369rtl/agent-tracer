@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_tracer import export, runview, ui
+from agent_tracer import export, runview, spend, ui
 from agent_tracer.demo import fill
 from agent_tracer.guard import Budget, RunStopped
 from agent_tracer.llm import LLMError, Turn
@@ -55,7 +55,7 @@ def python_side(root: Path, now_ns: int, monkeypatch, queries=()) -> dict:
     """What the viewer serves for the same folder (with its budgets.sqlite, if any), with its clock stopped at now_ns."""
     monkeypatch.setattr(runview, "time", SimpleNamespace(time_ns=lambda: now_ns))
     viewer = ui.Viewer(root, interval=0)
-    costs = {f"{by}-{status or 'all'}": viewer.costs(by, status or None) for by in ("customer", "user", "day") for status in ("", *STATUSES)}
+    costs = {f"{by}-{status or 'all'}": viewer.costs(by, status or None) for by in spend.BY for status in ("", *STATUSES)}
     costs.update({f"q:{q}": viewer.costs("customer", None, q) for q in queries})
     index = viewer.index()
     views = {r["trace_id"]: json.loads(view_of(viewer.folder, trace=r["trace_id"]).to_json()) for r in index["runs"]}

@@ -572,7 +572,10 @@ agent-tracer ui                            # http://127.0.0.1:8040</code></pre>
   <pre class="code"><code>uv tool install git+https://github.com/gb369rtl/agent-tracer
 agent-tracer guard install --usd 20        # ~/.claude/settings.json; --scope project or local for one repository
 agent-tracer guard status                  # what each session has spent, and where the guard acted</code></pre>
-  <p>Nothing else can stop an interactive session: Claude Code's <code>--max-budget-usd</code> works only with <code>-p</code>, gateways cap a key or a person per day, and usage trackers only report. More in the <a href="{REPO}#the-guard-for-claude-code">README</a>.</p>
+  <p>Nothing else can stop an interactive session: Claude Code's <code>--max-budget-usd</code> works only with <code>-p</code>, gateways cap a key or a person per day, and usage trackers only report. The same guard runs as Codex hooks (<code>agent-tracer guard install --agent codex</code>, then trust them in Codex with <code>/hooks</code>). More in the <a href="{REPO}#the-guard-for-claude-code">README</a>.</p>
+  <p>For a team, with no service: each person imports their own sessions, the runs folders are put together (a run in more than one counts once), and the costs page adds them up by user, repository and branch.</p>
+  <pre class="code"><code>agent-tracer merge alice/runs bob/runs carol/runs --out team/
+agent-tracer costs team/ --by repo        # or --by user, --by branch</code></pre>
 </section>
 
 <section aria-labelledby="use">

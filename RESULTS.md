@@ -182,3 +182,21 @@ Until then, the cost figures above rest on the price table, which [`test_prices.
 - **The live view, watched.** The demo's live run was opened in the viewer (Chromium, through Playwright) while it was written: it was listed as running, its duration and figures grew, its timeline gained bars every couple of seconds with the dashed $1.00 limit drawn from the first model call, and it was then listed as stopped at its dollar limit after 19 model calls and $0.7959.
 - **The image.** `docker compose up --build` built `agent-tracer:dev` (429 MB on disk) and started the demo and the viewer with no key; `/healthz` answered from the host on 127.0.0.1:8040 with 8 runs once the demo had finished.
 - **A pip install.** In a fresh Python 3.15 virtual environment, `pip install ./agent-tracer` installed only OpenTelemetry (with protobuf and requests, which it needs), httpx and PyYAML besides the package; the README's three-line block, with the Anthropic SDK's HTTP call stubbed, wrote a priced run that `agent-tracer runs` listed, and `pip install "./agent-tracer[ui]"` served the viewer with its fonts.
+
+## Coding-agent sessions, checked on 2026-12-05 (made-up sessions; not measured against real ones)
+
+What the importers count on the made-up sessions the tests use (`coding/sample.py` for Claude Code, `coding/codex_sample.py` for Codex; nothing under `~/.claude` or `~/.codex` was read, because this work must not). These are counts the import produced, written down so they can be re-checked with `uv run pytest tests/test_sessions.py tests/test_codex.py tests/test_rollup.py`; they say the rules do what they claim on files in the observed format, not that real sessions will match.
+
+| | Claude Code (5 sessions, 8 subagent runs) | Codex (2 sessions, 1 subagent run) |
+|---|---|---|
+| Model calls counted | 39 | 11 |
+| Tool calls | 32 | 8 |
+| Counted once, not again | 1 response copied into a resumed session's file, 1 parent response replayed in a subagent's file, 1 error line with no usage | 2 `token_count` lines repeating figures already counted, 3 requests replayed in the subagent's rollout |
+| Secrets masked | 6 | 2 |
+| Priced | $0.6120, and one model not in the price table (`claude-sonnet-4-5-20250929`) left unknown | $0.084165, and one model (`gpt-5.3-codex`) and one service tier (`gpt-5.4`, priority) left unknown |
+
+**What a naive reader would have counted on the Codex files.** Adding up every `token_count`'s `last_token_usage` in every rollout gives 16 requests and 174,790 tokens; the importer counts 11 requests and 111,960 tokens, so the naive sum is 1.56 times the count, from the repeated lines and the replayed history (the same mistake ccusage made 91 times over on real subagent sessions, [ccusage#950](https://github.com/ccusage/ccusage/issues/950); no real session was measured here).
+
+**Parity.** The in-browser importer (`web/sessions.js`, run under Node) gives the same spans, the same ids and the same figures as `agent-tracer import` on both sets, with content masked and with `--content none`, and on a Codex subagent imported without its parent; the browser's costs page gives the same groups, by customer, user, day, repository and branch, as the Python viewer on a merged team folder (4 runs folders holding 19 runs between them, 17 runs once together: the 2 that were in two folders, a session and its subagent, counted once). 335 tests pass on `main` after this round (258 before it began); the browser ones need Node and Chromium, both present.
+
+**Not measured yet.** Import speed and memory on large session folders (a real `~/.claude` or `~/.codex` can hold thousands of files), the browser import's time and memory on them, and any agreement with Anthropic's or OpenAI's own usage figures. The machine is shared with other agents, so no timing from it is published here.

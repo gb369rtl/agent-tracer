@@ -353,6 +353,8 @@ def test_the_landing_page_says_where_claude_code_keeps_sessions(site, browser):
     assert "codex mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with \"mcp>=2.3.0\" agent-tracer-mcp" in code[1]
     assert '"args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]' in code[1]
     assert "agent-tracer import claude-code" in code[2] and "agent-tracer import codex" in code[2] and "agent-tracer guard install --usd 20" in code[3]
+    assert code[4].splitlines() == ["agent-tracer merge alice/runs bob/runs carol/runs --out team/", "agent-tracer costs team/ --by repo        # or --by user, --by branch"]
+    assert "guard install --agent codex" in page.locator("section:has(#own-tool)").inner_text()
     assert page.locator("#codex").inner_text() == "Or your Codex sessions"
     assert "~/.codex/sessions" in page.locator("#codex + p").inner_text() and "never Codex's auth or config files" in page.locator("#codex + p").inner_text()
     v.check()
@@ -425,6 +427,35 @@ def test_claude_code_and_codex_sessions_dropped_together_are_both_read(site, bro
     page.wait_for_function("() => document.querySelector('.try-open .what').textContent.includes('Codex')")
     note = page.locator(".try-open").inner_text()
     assert "Claude Code sessions" in note and "Codex sessions" in note
+    assert v.after_load() == []
+    v.check()
+
+
+def test_the_costs_page_adds_imported_sessions_up_by_repo_and_branch(site, browser, sessions, codex_sessions):
+    """A team's merged folders, or one person's tools, by repository and by branch (a branch with its repository: `main` is in
+    every repo); a group opens the runs index filtered to exactly it."""
+    from agent_tracer.coding import sample
+
+    v = Visit(browser, site)
+    page = v.page
+    page.set_input_files("#try-files", [str(p) for p in sorted(sessions.rglob("*.jsonl"))])
+    rows(page, 13)
+    page.goto(site + "#try")
+    page.wait_for_function("() => document.querySelector('.try-open .what').textContent.includes('Claude Code')")
+    page.click(".try-open .to-costs")
+    page.wait_for_selector(".costs tbody tr")
+    assert [b for b in page.eval_on_selector_all(".by button", "els => els.map((b) => b.textContent)")] == ["by customer", "by user", "by day", "by repo", "by branch"]
+    page.click("[data-by='repo']")
+    page.wait_for_function("() => document.querySelector('.costs th.c-key').textContent === 'repo'")
+    assert page.eval_on_selector_all(".costs td.c-key a", "els => els.map((a) => a.textContent)") == ["shop"]
+    page.click("[data-by='branch']")
+    page.wait_for_function("() => document.querySelector('.costs th.c-key').textContent === 'branch'")
+    keys = page.eval_on_selector_all(".costs td.c-key a", "els => els.map((a) => a.textContent)")
+    assert "main (shop)" in keys and "fix/cart-total (shop)" in keys and len(keys) == 4
+    page.click(".costs td.c-key a:text-is('fix/cart-total (shop)')")
+    assert "q=branch%3Afix%2Fcart-total%20repo%3Ashop" in page.url
+    shown = rows(page)
+    assert set(shown) == {sample.SESSION_A, sample.AGENT}  # the session and its subagent, nothing else
     assert v.after_load() == []
     v.check()
 

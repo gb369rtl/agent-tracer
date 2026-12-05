@@ -1,10 +1,13 @@
-"""Cost added up by customer, by user or by day, from the runs index.
+"""Cost added up by customer, by user, by day, by repository or by branch, from the runs index.
 
     agent-tracer costs runs/ --by customer            a table
     agent-tracer costs runs/ --by day --format csv    the same as CSV
+    agent-tracer costs team/ --by repo                a team's coding sessions, merged from their folders (rollup.py)
 
 A run says who it is for with `at.run(..., user=..., customer=..., tags=...)`; those
-go on every span (`enduser.id`, `agent_tracer.customer.id`, `agent_tracer.tags`).
+go on every span (`enduser.id`, `agent_tracer.customer.id`, `agent_tracer.tags`). An imported coding-agent
+session carries its user, and `repo:<name>` and `branch:<name>` tags from the folder it ran in: the repository
+and branch groups read those (a branch is shown with its repository, `main (shop)`, as `main` is in every one).
 Days are UTC calendar days, by when the run started. A run whose cost is unknown (a
 model with no price) is counted in its group's runs and tokens but not in its dollars,
 and the group says how many such runs it holds, so a total is never shown as complete
@@ -21,7 +24,7 @@ from typing import Any
 from .runview import RunSummary
 from .sums import add_up
 
-BY = ("customer", "user", "day")
+BY = ("customer", "user", "day", "repo", "branch")
 NONE = ""  # the group of runs that carry no customer (or no user)
 
 
@@ -49,11 +52,24 @@ class Group:
         return self.unknown_cost_runs == 0 and self.unexplained_tokens == 0
 
 
+def _tag(run: RunSummary, name: str) -> str:
+    """The value of the run's `name:value` tag (the first), or ""."""
+    prefix = f"{name}:"
+    return next((t[len(prefix):] for t in run.tags if t.startswith(prefix)), "")
+
+
 def _key(run: RunSummary, by: str) -> str:
+    if by == "repo":
+        return _tag(run, "repo")
+    if by == "branch":
+        branch, repo = _tag(run, "branch"), _tag(run, "repo")
+        return f"{branch} ({repo})" if branch and repo else branch
     return {"customer": run.customer, "user": run.user, "day": run.day}[by]
 
 
 def _other(run: RunSummary, by: str) -> str:
+    if by in ("repo", "branch"):
+        return run.user
     return {"customer": run.user, "user": run.customer, "day": run.customer}[by]
 
 
@@ -108,7 +124,7 @@ def table(groups: list[Group], by: str) -> str:
     """The breakdown as aligned text, with a total line."""
     if not groups:
         return "no runs"
-    label = {"customer": "customer", "user": "user", "day": "day (UTC)"}[by]
+    label = {"customer": "customer", "user": "user", "day": "day (UTC)", "repo": "repo", "branch": "branch"}[by]
     rows = [[g.key or f"(no {by})", str(g.runs), str(g.stopped), f"{g.model_calls:,}", f"{g.input_tokens:,}", f"{g.output_tokens:,}",
              ("≥" if not g.cost_known else "") + _usd(g.cost), f"{g.share:.0%}", str(g.unknown_cost_runs) if g.unknown_cost_runs else ""]
             for g in groups]

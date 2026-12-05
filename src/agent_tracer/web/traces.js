@@ -29,7 +29,7 @@
   const MODEL_OPS = [SC.OP_CHAT, SC.OP_GENERATE_CONTENT];
   const SHARED_LIMITS = ["customer", "user", "day", "month"];
   const STATUSES = ["completed", "stopped", "error", "running", "unfinished"];
-  const BY = ["customer", "user", "day"];
+  const BY = ["customer", "user", "day", "repo", "branch"];
   const STALE_AFTER = 300;  // seconds with no new span before a run with no end is called unfinished rather than running
   const CONTENT = [SC.INPUT_MESSAGES, SC.OUTPUT_MESSAGES, SC.SYSTEM_INSTRUCTIONS, SC.TOOL_DEFINITIONS, SC.TOOL_ARGUMENTS, SC.TOOL_RESULT];
 
@@ -383,7 +383,8 @@
   // RunSummary.matches: every word must match; customer:X user:X tag:X day:X status:X match that field exactly
   function matches(r, query) {
     const hay = [r.run_id, r.trace_id, r.agent, r.service, r.status, r.stop, ...r.models.map(pyStr), r.user, r.customer, ...r.tags, r.day].join(" ").toLowerCase();
-    const fields = { customer: [r.customer], user: [r.user], tag: r.tags, day: [r.day], status: [r.status] };
+    const tagged = (name) => { const t = r.tags.find((x) => x.startsWith(name + ":")); return t === undefined ? "" : t.slice(name.length + 1); };
+    const fields = { customer: [r.customer], user: [r.user], tag: r.tags, day: [r.day], status: [r.status], repo: [tagged("repo")], branch: [tagged("branch")] };
     for (const word of query.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
       const i = word.indexOf(":"), name = i < 0 ? word : word.slice(0, i), val = word.slice(i + 1);
       if (i >= 0 && has(fields, name)) {
@@ -624,12 +625,17 @@
     return text;
   }
 
-  // ---- cost added up by customer, user or day (spend.breakdown) -------------------------------------
+  // ---- cost added up by customer, user, day, repository or branch (spend.breakdown) ------------------
   function breakdown(runs, by) {
     if (!BY.includes(by)) throw new Error(`by is one of ${BY.join(", ")}`);
     const groups = new Map();
-    const keyOf = (r) => ({ customer: r.customer, user: r.user, day: r.day })[by];
-    const otherOf = (r) => ({ customer: r.user, user: r.customer, day: r.customer })[by];
+    const tag = (r, name) => { const t = (r.tags || []).find((x) => x.startsWith(name + ":")); return t === undefined ? "" : t.slice(name.length + 1); };
+    const keyOf = (r) => {
+      if (by === "repo") return tag(r, "repo");
+      if (by === "branch") { const b = tag(r, "branch"), repo = tag(r, "repo"); return b && repo ? `${b} (${repo})` : b; }
+      return ({ customer: r.customer, user: r.user, day: r.day })[by];
+    };
+    const otherOf = (r) => (by === "repo" || by === "branch" ? r.user : ({ customer: r.user, user: r.customer, day: r.customer })[by]);
     for (const r of runs) {
       const k = keyOf(r);
       let g = groups.get(k);

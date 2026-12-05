@@ -179,3 +179,33 @@ block-then-stop loop rule, the API-key warning). See the README, [Codex sessions
 - Hooks must be reviewed and trusted in Codex (`/hooks`) before they run; `guard install` cannot do that for the user.
 - The MCP server (section 5) reads Claude Code's sessions only.
 
+## 7. A team's rollup with no service
+
+**The gap.** Several developers on several machines and two coding agents, and no one can say what a repository or a
+branch costs without running a stack:
+
+- ccusage's multi-device tracking has been open since 2025-06-30 ([ccusage#222](https://github.com/ccusage/ccusage/issues/222));
+  "unified usage stats across machines" was closed in February 2026 ([claudeissues #15434](https://claudeissues.com/issue/15434-feature-request-unified-usage-stats-across-machines-and-claude-interfaces));
+  cross-machine `/insights` was requested ([#44455](https://claudeissues.com/issue/44455-cross-machine-insights-support-reading-from-multiple-usage-data-sources)).
+- A team of about 100 developers asked for the branch on every event, "to attribute sessions, cost and activity to the
+  piece of work being done, not just the repository" ([#102277](https://github.com/anthropics/claude-code/issues/102277), 11 reactions);
+  Codex users ask for a cost centre ([#7821](https://github.com/openai/codex/issues/7821)) and user identity ([#19897](https://github.com/openai/codex/issues/19897)).
+- What exists needs infrastructure: ccusage-fleet over SSH ([socket.dev](https://socket.dev/npm/package/ccusage-fleet)),
+  Grafana dashboards that need Prometheus and a collector, Anthropic's analytics (Team and Enterprise only; usage inside a
+  seat's allowance "isn't metered in dollars", [costs doc](https://code.claude.com/docs/en/costs.md)), CloudWatch and Datadog (paid).
+
+**What agent-tracer does.** `agent-tracer merge DIR... --out DIR` copies several runs folders into one; the ids come from
+the sessions' own ids, so a run in two folders (a synced folder, two machines) is the same spans and counts once, and a
+session imported at two moments is kept beside, not overwritten. Every imported session carries its user, `repo:` and
+`branch:`, so `agent-tracer costs --by user|repo|branch` and the costs page (the site included: drop the folders, nothing
+is uploaded) add them up, a branch shown with its repository, and a group opens the runs filtered to it. Codex's plan
+figures are merged with them. See the README, [A team's rollup](../README.md#a-teams-rollup-with-no-service).
+
+**Still open.**
+- The user is the one in the session's path or `--user` at import; the transcripts say no more, and nothing checks that
+  two people did not import under one name.
+- Cost is at API list prices whoever pays: a team's plan seats are not turned into dollars.
+- Merging is by copying files people share some other way; there is no sync, no live view across machines, and no
+  shared budget across them (the shared budgets file is one machine's ledger; the gateways cover the org-level cap).
+- No ticket attribution: a branch is as far as the folder says.
+
