@@ -4,7 +4,8 @@
     agent-tracer show RUNFILE [--run ID] [--all]  the verdict and the ledger
     agent-tracer timeline RUNFILE -o run.html     the timeline page, as one file
     agent-tracer ui [--runs DIR] [--port 8040]    the viewer: every run in the folder, each run's timeline, live
-    agent-tracer costs [RUNS] --by customer|user|day [--format table|csv]   cost added up per customer, user or day
+    agent-tracer costs [RUNS] --by customer|user|day|repo|branch [--format table|csv]   cost added up per customer, user, day, repo or branch
+    agent-tracer merge DIR [DIR...] --out DIR     put several people's or machines' runs folders together (the same run once)
     agent-tracer budgets [FILE]                   what each customer, user and day has spent against its shared limit
     agent-tracer would-stop RUNFILE --usd 1.00    where a lower dollar limit would have stopped the run
     agent-tracer case RUNFILE --case NAME         the command that turns the run into a trajectory-gate case
@@ -191,12 +192,16 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--out", type=Path, default=Path("_site"), help="where to write the site (default _site)")
     rp.add_argument("--record-demo", action="store_true",
                     help="instead, record the offline demo into DATA/demo on a fixed clock (the same files every time)")
-    c = sub.add_parser("costs", help="cost added up by customer, user or day (UTC), with run counts and tokens")
+    c = sub.add_parser("costs", help="cost added up by customer, user, day (UTC), repository or branch, with run counts and tokens")
     c.add_argument("runfile", type=Path, nargs="?", default=None, help=f"a run file or folder (default: ${RUNS_ENV} or {DEFAULT_RUNS})")
-    c.add_argument("--by", choices=("customer", "user", "day"), default="customer")
+    c.add_argument("--by", choices=("customer", "user", "day", "repo", "branch"), default="customer")
+    mg = sub.add_parser("merge", help="copy several runs folders (a team's, or one person's machines') into one, so the viewer and `costs` add them up; "
+                                      "a run in more than one is counted once")
+    mg.add_argument("folders", type=Path, nargs="+", help="the runs folders to merge")
+    mg.add_argument("--out", type=Path, required=True, help="where the merged runs go (a new or an existing runs folder; it must not be one of the folders merged)")
     c.add_argument("--format", choices=("table", "csv"), default="table")
     c.add_argument("--status", choices=STATUSES, help="only runs with this status")
-    c.add_argument("-q", "--query", default="", help="only runs that match, as in the viewer's search: words, or customer:X user:X tag:X day:YYYY-MM-DD")
+    c.add_argument("-q", "--query", default="", help="only runs that match, as in the viewer's search: words, or customer:X user:X tag:X day:YYYY-MM-DD repo:X branch:X")
     bg = sub.add_parser("budgets", help="the shared budgets: spent, held and left per customer, user and day")
     bg.add_argument("file", type=Path, nargs="?", default=None,
                     help="a budgets file, or the folder that holds budgets.sqlite (default: $AGENT_TRACER_BUDGETS, else the runs folder's)")
@@ -225,6 +230,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "import":
         return coding.run(args, runs_folder(None))
+    if args.command == "merge":
+        from . import rollup
+
+        return rollup.main(args)
     if args.command in ("hook", "guard"):
         return coding.run_guard(args)
     if args.command == "waste":

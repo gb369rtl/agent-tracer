@@ -163,11 +163,16 @@ class RunSummary:
     waste_usd: float = 0.0  # what the waste and loops found in it cost, where priced (an imported coding agent's session)
 
     def matches(self, query: str) -> bool:
-        """Every word must match. `customer:X`, `user:X`, `tag:X`, `day:YYYY-MM-DD` and `status:X` match that field
-        exactly; any other word must appear somewhere in the run id, agent, model, reason, user, customer, tags or day."""
+        """Every word must match. `customer:X`, `user:X`, `tag:X`, `day:YYYY-MM-DD`, `status:X`, `repo:X` and `branch:X` match
+        that field exactly (the last two are the `repo:` and `branch:` tags of an imported coding-agent session); any other
+        word must appear somewhere in the run id, agent, model, reason, user, customer, tags or day."""
         hay = " ".join([self.run_id, self.trace_id, self.agent, self.service, self.status, self.stop, *self.models, self.user, self.customer,
                         *self.tags, self.day]).lower()
-        fields = {"customer": [self.customer], "user": [self.user], "tag": self.tags, "day": [self.day], "status": [self.status]}
+        def tagged(name: str) -> str:
+            return next((t[len(name) + 1:] for t in self.tags if t.startswith(f"{name}:")), "")
+
+        fields = {"customer": [self.customer], "user": [self.user], "tag": self.tags, "day": [self.day], "status": [self.status],
+                  "repo": [tagged("repo")], "branch": [tagged("branch")]}
         for word in query.strip().lower().split():
             name, sep, value = word.partition(":")
             if sep and name in fields:

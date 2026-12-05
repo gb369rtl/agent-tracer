@@ -1,4 +1,4 @@
-// The costs page: the runs that pass the filters, added up per customer, user or day (UTC), read again every two seconds.
+// The costs page: the runs that pass the filters, added up per customer, user, day (UTC), repository or branch, read again every two seconds.
 // The first breakdown arrives inside the page (window.COSTS); later ones come from api/costs with the same filters.
 // In a static replay (window.REPLAY, from agent_tracer.replay) each grouping and status is a JSON file written beside
 // the page, nothing is read again, and the free-text search, which needs the viewer, is switched off.
@@ -12,9 +12,10 @@ window.AgentTracerViews.costs = (signal) => {
   const STATUSES = window.STATUSES;
   const R = window.REPLAY || null;
   const L = window.LOCAL || null;
-  const BY = ["customer", "user", "day"];
-  const KEYS = { customer: "customer", user: "user", day: "day (UTC)" };
-  const OTHERS = { customer: "users", user: "customers", day: "customers" };
+  const BY = ["customer", "user", "day", "repo", "branch"];
+  const KEYS = { customer: "customer", user: "user", day: "day (UTC)", repo: "repo", branch: "branch" };
+  const OTHERS = { customer: "users", user: "customers", day: "customers", repo: "users", branch: "users" };
+  const MANY = { branch: "branches" };
   const asked = L ? new URLSearchParams(L.query()) : null;  // the grouping, status and words the link names
   let data = L ? L.costs(BY.includes(asked.get("by")) ? asked.get("by") : "customer", STATUSES.includes(asked.get("status")) ? asked.get("status") : "",
     (asked.get("q") || "").trim()) : window.COSTS;
@@ -50,7 +51,7 @@ window.AgentTracerViews.costs = (signal) => {
       if (top && data.cost > 0) {
         const dearest = [...named_].sort((a, b) => b.cost - a.cost)[0];
         text += by === "day" ? ` The dearest day was ${dearest.key}: ${usd(dearest.cost)}, ${pct(dearest.share)} of it.`
-          : ` ${plural(named_.length, by)}; ${top.key} cost the most: ${usd(top.cost)}, ${pct(top.share)} of it.`;
+          : ` ${plural(named_.length, by, MANY[by])}; ${top.key} cost the most: ${usd(top.cost)}, ${pct(top.share)} of it.`;
       }
       const none = data.groups.find((g) => !g.key);
       if (none && by !== "day") text += ` ${plural(none.runs, "run")} name${none.runs === 1 ? "s" : ""} no ${by}.`;
@@ -75,7 +76,8 @@ window.AgentTracerViews.costs = (signal) => {
   }
 
   function row(g) {
-    const filter = `${by}:${g.key}`, href = (L ? L.href("runs") : (R ? R.runs : "./")) + "?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
+    const branched = by === "branch" ? /^(.*) \((.*)\)$/.exec(g.key) : null;  // "main (shop)": the branch of that repository
+    const filter = branched ? `branch:${branched[1]} repo:${branched[2]}` : `${by}:${g.key}`, href = (L ? L.href("runs") : (R ? R.runs : "./")) + "?q=" + encodeURIComponent(query ? `${query} ${filter}` : filter) + (status ? "&status=" + status : "");
     const unknown = (g.unknown_cost_runs ? `<span class="of note" title="${plural(g.unknown_cost_runs, "run")} with no price, left out">+ ${g.unknown_cost_runs} unpriced</span>` : "") +
       (g.unexplained_tokens ? `<span class="of note" title="tokens in the providers' totals that no usage field explains; not priced` +
         (g.unexplained_max ? `, up to ${usd(g.unexplained_max)} at the output price` : "") + `">+ ${int(g.unexplained_tokens)} tokens unexplained</span>` : "");
@@ -234,7 +236,7 @@ window.AgentTracerViews.costs = (signal) => {
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "/") { e.preventDefault(); input.focus(); input.select(); }
-    const pick = { c: "customer", u: "user", d: "day" }[e.key];
+    const pick = { c: "customer", u: "user", d: "day", r: "repo", b: "branch" }[e.key];
     if (pick) { by = pick; filters(); refilter(); }
   }, on);
 
