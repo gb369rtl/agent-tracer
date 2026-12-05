@@ -527,13 +527,15 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
     <dt>Windows</dt><dd><code>%USERPROFILE%\\.claude\\projects</code>: paste it into the file dialog's address bar</dd>
   </dl>
   <p class="small">With <code>CLAUDE_CONFIG_DIR</code> set, it is <code>$CLAUDE_CONFIG_DIR/projects</code>. Only the <code>.jsonl</code> session files are read; nothing else in the folder is opened. The transcripts do not say which credential paid, so say it here: <label for="try-billing">these sessions were</label> <select id="try-billing"><option value="unknown" selected>billing not recorded</option><option value="plan">billed to my Claude plan</option><option value="api">billed to an API key</option></select>. A plan's sessions are shown at their API-equivalent price, never as $0.</p>
+  <h3 id="codex">Or your Codex sessions</h3>
+  <p>Drop Codex's sessions folder the same way: <code>~/.codex/sessions</code> (<code>$CODEX_HOME/sessions</code>, and <code>archived_sessions</code> beside it; on Windows <code>%USERPROFILE%\\.codex\\sessions</code>). Each rollout becomes a run, each subagent a run under it. A request is counted when the running total advances, so a token_count written again for the rate limits adds nothing, and the history a subagent or fork replays from its parent is not counted twice (ccusage counted Codex subagents 91 times over). Cached input is priced as cached, a model or service tier with no price is shown as unknown, and secrets are masked. Only the rollouts are read, never Codex's auth or config files.</p>
   <h3 id="traces">Or the traces your agent wrote</h3>
   <p>Open the traces your agent wrote, and see them as the viewer shows them: every run with its status and its cost against its limit, where the guard stopped a run and why, each run on its timeline, and cost added up by customer, user and day. It reads the run files <code>at.run</code> writes (<code>./runs/*.jsonl</code>), a <code>DiskSpool</code>'s segments, and other OTLP JSON Lines exports, such as the OpenTelemetry Collector's file exporter's; a gzipped file is unpacked first.</p>
   <div class="drop">
     <div class="pick">
       <button type="button" id="try-choose-folder" class="primary folder">Choose a folder</button>
       <button type="button" id="try-choose" class="files">Choose files</button>
-      <span class="or">or drop them, or a whole folder, anywhere on this page: Claude Code sessions and trace files alike</span>
+      <span class="or">or drop them, or a whole folder, anywhere on this page: Claude Code sessions, Codex sessions and trace files alike</span>
     </div>
     <div class="sample">
       <button type="button" id="try-sample-cc" data-files="{e(json.dumps(cc_sample or []))}" data-budgets="">Load sample Claude Code sessions</button>
@@ -561,8 +563,9 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
   <pre class="code"><code>codex mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with "mcp>=2.3.0" agent-tracer-mcp
 # Cursor (.cursor/mcp.json), Gemini CLI (~/.gemini/settings.json), Antigravity (~/.gemini/config/mcp_config.json):
 {{"mcpServers": {{"agent-tracer": {{"command": "uvx", "args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]}}}}}}</code></pre>
-  <p>Or on your own machine, with agent-tracer installed from this repository (below), read every Claude Code session into a runs folder and open it in the viewer. It reads only the session transcripts, never a credential file, and masks secrets before it writes anything:</p>
+  <p>Or on your own machine, with agent-tracer installed from this repository (below), read every Claude Code or Codex session into a runs folder and open it in the viewer. It reads only the session transcripts, never a credential file, and masks secrets before it writes anything:</p>
   <pre class="code"><code>agent-tracer import claude-code            # ~/.claude/projects, or a folder you name
+agent-tracer import codex                  # ~/.codex/sessions and archived_sessions ($CODEX_HOME)
 agent-tracer ui                            # http://127.0.0.1:8040</code></pre>
   <p>Add <code>--billing plan</code> or <code>--billing api</code> to say who paid, and <code>--content none</code> to keep only the figures, no text at all. More in the <a href="{REPO}#claude-code-sessions">README</a>.</p>
   <p>Guard every Claude Code session: a dollar limit at API-equivalent prices (or tokens, or model calls), the same failing command refused after four identical results and the session stopped if it is asked for again, subagents kept from nesting deeper than three, and a warning when an API key in your shell can bill a session instead of your plan. It shows the change to your settings and asks before writing it; <code>uninstall</code> takes it out again.</p>

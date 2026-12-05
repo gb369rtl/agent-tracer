@@ -14,7 +14,8 @@
   const filesInput = $("#try-files"), folderInput = $("#try-folder");
   const MAX_BYTES = 512 * 1024 * 1024;  // more than this is better read by `agent-tracer ui`, which reads a folder as it grows
   const KINDS = /\.(jsonl|ndjson)(\.gz)?$/i;  // what a folder is read for (runfiles.py reads *.jsonl, and skips hidden folders)
-  const HINT = "agent-tracer reads Claude Code's session files (<code>~/.claude/projects</code>) and OTLP JSON Lines: one OTLP/HTTP JSON " +
+  const KIND_NAMES = { "claude-code": "Claude Code", codex: "Codex" };
+  const HINT = "agent-tracer reads Claude Code's session files (<code>~/.claude/projects</code>), Codex's (<code>~/.codex/sessions</code>) and OTLP JSON Lines: one OTLP/HTTP JSON " +
     "request per line, as <code>at.run</code>'s run files, a <code>DiskSpool</code>'s segments and the OpenTelemetry Collector's file exporter write them.";
   const PAID_WORDS = { plan: "plan-billed: the API-equivalent price, not a charge", api: "billed to an API key",
     unknown: "API-equivalent; who paid was not recorded" };
@@ -101,22 +102,29 @@
     return `${results.slice(0, 3).map(reason).join("; ")}${more}.${doc} ${HINT}`;
   }
 
-  // a Claude Code session file, told by what is in it (a user's or an assistant's message with a session id), not its name
-  async function isTranscript(blob) {
+  // a Claude Code session file or a Codex rollout, told by what is in it (a user's or an assistant's message with a session id;
+  // a session_meta line), not its name: "claude-code", "codex", or "" for anything else
+  async function transcriptKind(blob) {
     const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
-    if (head[0] === 0x1f && head[1] === 0x8b) return false;
-    return S.sniff(await blob.slice(0, 1 << 20).text()) === "claude-code";
+    if (head[0] === 0x1f && head[1] === 0x8b) return "";
+    const kind = S.sniff(await blob.slice(0, 1 << 20).text());
+    return kind === "claude-code" || kind === "codex" ? kind : "";
   }
 
   // what the import did, in a sentence or two
-  function importWords(r) {
+  function importWords(r, kind) {
     const sessions = r.runs - r.subagents;
-    let text = `Read ${plural(sessions, "Claude Code session")}${r.subagents ? ` and ${plural(r.subagents, "subagent run")}` : ""}: ` +
+    let text = `Read ${plural(sessions, KIND_NAMES[kind] + " session")}${r.subagents ? ` and ${plural(r.subagents, "subagent run")}` : ""}: ` +
       `${plural(r.model_calls, "model call")}, $${r.cost >= 1 ? T.fixed(r.cost, 2) : T.fixed(r.cost, 4)}${r.unpriced.length ? " and more" : ""} at API list prices ` +
       `(${PAID_WORDS[billing ? billing.value : "unknown"]}).`;
-    const once = [r.copies ? `${plural(r.copies, "response")} copied into a later session's file` : "",
-      r.replays ? `${plural(r.replays, "response")} replayed in a subagent's file` : ""].filter(Boolean);
+    const once = kind === "codex"
+      ? [r.copies ? `${plural(r.copies, "token_count")} repeating figures already counted` : "",
+        r.replays ? `${plural(r.replays, "request")} replayed in a subagent's or fork's rollout` : ""].filter(Boolean)
+      : [r.copies ? `${plural(r.copies, "response")} copied into a later session's file` : "",
+        r.replays ? `${plural(r.replays, "response")} replayed in a subagent's file` : ""].filter(Boolean);
     if (once.length) text += ` Counted once: ${once.join(", ")}.`;
+    if (r.unverified) text += ` ${plural(r.unverified, "fork or subagent rollout")} had no parent rollout to compare with, so replayed requests in ${r.unverified === 1 ? "it" : "them"} ` +
+      "may be counted twice: open the parent's rollout too.";
     text += ` Masked ${plural(r.secrets, "secret")}.`;
     if (r.unpriced.length) text += ` Not in the price table, so unknown: ${r.unpriced.map(esc).join(", ")}.`;
     return text;
@@ -139,11 +147,12 @@
     busy = true;
     box.classList.add("reading");
     buttons.forEach((b) => { b.disabled = true; });
-    const started = performance.now(), results = [], transcripts = [];
+    const started = performance.now(), results = [], transcripts = { "claude-code": [], codex: [] };
     let before = 0, imported = null;
     try {
       for (const e of entries) {
-        if (await isTranscript(e.blob)) { transcripts.push(e); before += e.blob.size; continue; }
+        const kind = await transcriptKind(e.blob);
+        if (kind) { transcripts[kind].push(e); before += e.blob.size; continue; }
         const progress = (bytes, gz) => say(`Reading ${esc(e.name)}${entries.length > 1 ? ` (${results.length + 1} of ${entries.length})` : ""}: ` +
           (gz ? `${mb(bytes)} unpacked so far` : `${mb(before + bytes)} of ${mb(total)}`) + "…", "busy");
         progress(0, false);
@@ -157,18 +166,21 @@
         results.push(r);
         before += e.blob.size;
       }
-      if (transcripts.length) {
-        say(`Reading ${plural(transcripts.length, "Claude Code session file")}: counting each response once, pricing it, masking secrets…`, "busy");
+      for (const kind of Object.keys(transcripts)) {
+        if (!transcripts[kind].length) continue;
+        say(`Reading ${plural(transcripts[kind].length, kind === "codex" ? "Codex rollout" : "Claude Code session file")}: counting each ` +
+          `${kind === "codex" ? "request" : "response"} once, pricing it, masking secrets…`, "busy");
         await breathe();
         const texts = [];
-        for (const e of transcripts) texts.push([e.name, await e.blob.text()]);
-        imported = S.importClaudeCode(texts, { billing: billing ? billing.value : "unknown" });
-        for (const f of imported.files) {
+        for (const e of transcripts[kind]) texts.push([e.name, await e.blob.text()]);
+        const done = (kind === "codex" ? S.importCodex : S.importClaudeCode)(texts, { billing: billing ? billing.value : "unknown" });
+        for (const f of done.files) {
           const file = new T.TraceFile(f.name);
           file.feed(f.lines.join("\n") + "\n");
           results.push({ name: f.name, file: file.finish(), error: "", pretty: false });
         }
-        for (const name of imported.skipped) results.push({ name, file: null, error: `${name} has no Claude Code messages in it`, pretty: false });
+        for (const name of done.skipped) results.push({ name, file: null, error: `${name} has no ${KIND_NAMES[kind]} messages in it`, pretty: false });
+        (imported = imported || []).push([kind, done]);
       }
       const good = results.filter((r) => r.file && r.file.spans.size);
       if (!good.length) { fail(refusal(results)); return false; }
@@ -179,7 +191,7 @@
       model = new T.Model(files, how);
       source = how.source;
       const skipped = results.filter((r) => !(r.file && r.file.spans.size));
-      model.note = (imported ? `<span class="read">${importWords(imported)}</span> ` : "") +
+      model.note = (imported ? imported.map(([kind, done]) => `<span class="read">${importWords(done, kind)}</span> `).join("") : "") +
         (skipped.length ? `Skipped ${skipped.map((r) => esc(r.name)).join(", ")}: no spans in ${skipped.length === 1 ? "it" : "them"}.` : "");
       reopen = imported ? { entries, how } : null;
       model.seconds = (performance.now() - started) / 1000;

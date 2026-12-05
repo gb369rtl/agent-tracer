@@ -116,6 +116,9 @@ class Run:
     parent: Run | None = None
     agent_type: str = ""
     trace: str = ""
+    source: str = SOURCE  # whose session it is (codex.py's runs say "codex")
+    provider: str = "anthropic"  # whose prices apply
+    parent_key: str = ""  # Codex: the key of the run that started this one
 
 
 @dataclass
@@ -133,10 +136,12 @@ class Imported:
     unpriced: list[str] = field(default_factory=list)
     cost: float = 0.0  # what is priced, API-equivalent
     skipped: list[str] = field(default_factory=list)  # files that are not Claude Code transcripts
+    limits: list[dict[str, Any]] = field(default_factory=list)  # Codex: the plan's own figures its rollouts recorded (not in the browser's import)
+    unverified: int = 0  # Codex forks whose parent's log was not there to tell replayed usage from new (so it may be counted twice)
 
     def summary(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in ("runs", "subagents", "model_calls", "tool_calls", "copies", "replays", "synthetic",
-                                              "bad_lines", "secrets", "unpriced", "cost", "skipped")}
+                                              "bad_lines", "secrets", "unpriced", "cost", "skipped", "unverified")}
 
 
 # ---- small things both importers do the same way -----------------------------------------------------
@@ -479,8 +484,8 @@ def _hash(v: Any) -> str:
     return json.dumps({"sha256": digest(json.dumps(v, sort_keys=True, ensure_ascii=False, separators=(",", ":")))}, separators=(",", ":"))
 
 
-def to_traces(runs: list[Run], options: Options, stats: Imported) -> list[Trace]:
-    _relate(runs)
+def to_traces(runs: list[Run], options: Options, stats: Imported, relate: Any = None) -> list[Trace]:
+    (relate or _relate)(runs)
     ordered = sorted(runs, key=lambda r: (_depth(r), r.first_ns or 0, r.key))
     traces = []
     unpriced: set[str] = set()
@@ -538,19 +543,24 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
         split = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else None
         long = min(_int(split.get("ephemeral_1h_input_tokens")), write) if split else 0
         fast = u.get("speed") == "fast"
-        usd, source = cost(Reply("anthropic", call.model, call.msg_id, call.stop, Tokens(inp, out, read, write, 0, long)), call.model,
-                           fast=fast, on=utc_date(call.last_ns))
+        tier = u.get("unpriced_tier")  # a service tier the price table has no rate for (Codex's flex, priority)
+        if tier:
+            usd, source = None, "unknown"
+        else:
+            usd, source = cost(Reply(r.provider, call.model, call.msg_id, call.stop, Tokens(inp, out, read, write, 0, long)), call.model,
+                               fast=fast, on=utc_date(call.last_ns))
         if usd is None:
             known = False
-            unpriced.add(call.model)
+            unpriced.add(f"{call.model} ({tier} service tier)" if tier else call.model)
         else:
             costs.append(usd)
         tokens_in, tokens_out = tokens_in + inp, tokens_out + out
         start = r.when.get(call.parent_uuid or "", call.first_ns)
         start = min(start, call.first_ns)
         sid = span_id(t, "call", call.key)
-        a: dict[str, Any] = {sc.OPERATION: sc.OP_CHAT, sc.PROVIDER: "anthropic", sc.REQUEST_MODEL: call.model, sc.RESPONSE_MODEL: call.model,
-                             sc.RESPONSE_ID: call.msg_id}
+        a: dict[str, Any] = {sc.OPERATION: sc.OP_CHAT, sc.PROVIDER: r.provider, sc.REQUEST_MODEL: call.model, sc.RESPONSE_MODEL: call.model}
+        if call.msg_id:
+            a[sc.RESPONSE_ID] = call.msg_id
         if call.stop:
             a[sc.FINISH_REASONS] = [call.stop]
         a.update({sc.INPUT_TOKENS: inp, sc.OUTPUT_TOKENS: out, sc.CACHE_READ_TOKENS: read, sc.CACHE_WRITE_TOKENS: write})
@@ -610,7 +620,7 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
             used.append(waste.Tool(n, name, key, kept_args, res is not None and res.is_error, kept, chars))
             linked = next((c for c, tool in r.links.items() if tool == tid), None)
             if linked is not None:
-                ta[CHILD_RUN] = trace_id(SOURCE, r.session, "agent", linked)
+                ta[CHILD_RUN] = trace_id(r.source, r.session, "agent", linked)
             ta[sc.RUN_AGENT] = r.agent_type
             end = res.ns if res is not None and res.ns >= at else at
             spans.append(Span(t, span_id(t, "tool", tid or f"{call.key}:{len(spans)}"), sid, f"execute_tool {name}", at, end, ta,
@@ -639,7 +649,7 @@ def _trace(r: Run, options: Options, masker: Masker | None, unpriced: set[str], 
         ra[DEPTH] = _depth(r)
     r.findings = waste.find(asked, used)
     root = Span(t, root_id, "", f"invoke_agent {r.agent_type}", first, last, ra)
-    resource = {"service.name": SOURCE, SOURCE_ATTR: SOURCE, SOURCE_VERSION: r.version or None, BILLING_ATTR: options.billing,
+    resource = {"service.name": r.source, SOURCE_ATTR: r.source, SOURCE_VERSION: r.version or None, BILLING_ATTR: options.billing,
                 SESSION_ID: r.session, PROJECT_DIR: r.cwd or None, REPO: repo or None, BRANCH: r.branch or None,
                 SECRETS_MASKED: masker.count if masker else None, CONTENT_ATTR: options.content}
     return Trace(t, resource, [root, *guards, *spans])
