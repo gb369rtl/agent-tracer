@@ -1,0 +1,15 @@
+{
+  "name": "agent-tracer",
+  "description": "Agent Tracer for Claude Code: the guard as hooks, and an MCP server over the session's own spend.",
+  "owner": {
+    "name": "Geetam",
+    "url": "https://github.com/gb369rtl"
+  },
+  "plugins": [
+    {
+      "name": "agent-tracer",
+      "source": "./",
+      "description": "Guard every session (dollar limit, loops, subagent depth, API-key warning) and ask what it has spent, what is left and whether it is looping."
+    }
+  ]
+}

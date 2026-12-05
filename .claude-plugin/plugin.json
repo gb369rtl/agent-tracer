@@ -1,0 +1,42 @@
+{
+  "name": "agent-tracer",
+  "displayName": "Agent Tracer",
+  "version": "0.2.0",
+  "description": "Guard every session (a dollar limit at API list prices, a loop of one failing command stopped, subagent nesting capped, a warning when an API key can bill instead of your plan) and ask what the session has spent, what is left and whether it is looping.",
+  "author": {
+    "name": "Geetam",
+    "url": "https://github.com/gb369rtl"
+  },
+  "homepage": "https://gb369rtl.github.io/agent-tracer/",
+  "repository": "https://github.com/gb369rtl/agent-tracer",
+  "keywords": ["cost", "budget", "loops", "subagents", "usage-limits", "observability"],
+  "mcpServers": {
+    "agent-tracer": {
+      "command": "uvx",
+      "args": ["--from", "${CLAUDE_PLUGIN_ROOT}", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]
+    }
+  },
+  "userConfig": {
+    "usd": {
+      "type": "number",
+      "title": "Dollar limit per session",
+      "description": "The most a session may spend at API list prices (whoever pays), before the guard stops it. 0 for none.",
+      "default": 20,
+      "min": 0
+    },
+    "repeats": {
+      "type": "number",
+      "title": "Repeats before a call is refused",
+      "description": "How many times the same tool call may get the same result in a row before it is refused (and the session stopped if asked again). 0 for off.",
+      "default": 4,
+      "min": 0
+    },
+    "depth": {
+      "type": "number",
+      "title": "Subagent nesting",
+      "description": "How deep subagents may start subagents. 0 for off.",
+      "default": 3,
+      "min": 0
+    }
+  }
+}
