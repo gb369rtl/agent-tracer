@@ -186,6 +186,37 @@ With `--content none` the arguments are hashes, so repeated reads (which need th
 
 What it does not read: anything in `~/.claude` other than the session transcripts (never a credential file), and Claude Code's OpenTelemetry export (that is a live stream, not a file; agent-tracer's own spans go to any OTLP backend).
 
+## Codex sessions
+
+Codex keeps every session as a rollout, `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` (`~/.codex/sessions` by default; archived ones in `archived_sessions` beside it). agent-tracer reads them into runs the way it reads Claude Code's: each session a run, each subagent a run under it, every request a model call and every tool call a span, with tokens and the price at API list rates. The trackers people use have miscounted these files: subagent rollouts replay the parent's usage, so ccusage counted them 91 times over ([ccusage#950](https://github.com/ccusage/ccusage/issues/950)), and some days 10 to 20 times ([#1434](https://github.com/ccusage/ccusage/issues/1434)).
+
+**In the browser:** on [the site](https://gb369rtl.github.io/agent-tracer/#codex), choose or drop `~/.codex/sessions` (on Windows `%USERPROFILE%\.codex\sessions`), alone or with Claude Code's folder; Claude Code transcripts and Codex rollouts are told apart by what is in them. Nothing is uploaded. **On your machine:**
+
+```sh
+agent-tracer import codex                           # $CODEX_HOME/sessions and archived_sessions, else ~/.codex/...
+agent-tracer import codex ~/.codex/sessions/2026/11 --billing plan
+agent-tracer ui                                     # the runs folder, with the sessions in runs/codex/
+```
+
+**How it counts**, each rule tested on made-up rollouts in the format Codex writes ([`coding/codex_sample.py`](src/agent_tracer/coding/codex_sample.py), [`tests/test_codex.py`](tests/test_codex.py); the format is what Codex's docs and [ccusage's notes](https://github.com/ccusage/ccusage/blob/main/rust/adapters/codex/src/README.md) describe, and no real `~/.codex` was read to write them):
+
+| What is in the files | What agent-tracer does |
+|---|---|
+| A `token_count` event, with `info.last_token_usage` (that request's own) and `info.total_token_usage` (the running total) | A request is counted when the running total advances, at `last_token_usage` |
+| A `token_count` written again with the same figures (when only the rate limits changed), or with `info` null | Nothing spent: not a request |
+| `input_tokens` including `cached_input_tokens`; `output_tokens` including `reasoning_output_tokens` | Cached input at the cache-read price, the rest at the input price; output (reasoning included) at the output price, not added again |
+| A subagent's or fork's rollout beginning with its parent's history, usage included (`source.subagent.thread_spawn.parent_thread_id`, `forked_from_id`) | Its leading requests that equal the parent's, in order, are the parent's and are not counted again. With the parent's rollout not there to compare, they are counted and the import says so (`replayed requests may be counted twice`) |
+| The same session in `sessions` and `archived_sessions` | Counted once |
+| A model id or a service tier (priority, flex) the price table has no rate for | Cost unknown, shown as `?`, never $0 and never a near match's price. OpenAI charges for cache writes on its newest models and Codex does not report them, so those are priced without that part |
+| `shell`, `exec_command` and the other shell tools | One tool, `Bash`, as Codex's hooks name it; a result's exit code (`metadata.exit_code`, or `Exit code: N`) says whether it failed, so retry storms and loops are found as in Claude Code's sessions |
+| The environment context and project instructions Codex adds as user messages | Not prompts: a prompt is a `user_message` event |
+
+**Plan usage.** Codex records `rate_limits` (the used percent and reset time of its 5-hour and weekly windows) beside each request; the proof users offered for "the limit cost per token jumped 10-20x" came from those events ([codex#28879](https://github.com/openai/codex/issues/28879), 364 reactions). `import codex` keeps them next to the run files (`codex-rate-limits.json`), and `agent-tracer limits` sets them against the work: the points of the 5-hour window each API-equivalent dollar used, by day, flagged when it jumps. Claude Code and Codex are different plans, so the costs page and `limits` show one at a time (the one used most recently; `limits --source codex`).
+
+**Who paid** is not in the rollouts: say it with `--billing plan` (a ChatGPT plan), `api` or `local`, as for Claude Code. Secrets are masked by default (the same patterns, `--content none` keeps only figures), and the browser's import is [`web/sessions.js`](src/agent_tracer/web/sessions.js), held equal to the command's by the tests.
+
+**Not read yet:** requests that remote compaction makes (a `token_usage_record` item with no `token_count` of its own) are not counted, compressed rollouts (`.jsonl.zst`) are not read (the import says how many it skipped), and the older rollout layout from before 2025-09 (no `session_meta` wrapper) is skipped and named. Nothing in `~/.codex` is read but the rollouts: not its auth, config or history files.
+
 ## Use it with your own AI tool
 
 **As a Claude Code plugin**: the guard's hooks for every session, and the MCP server below, with a skill (`/agent-tracer:spend`) that asks it what the session has spent. It needs [uv](https://docs.astral.sh/uv/) (the plugin runs from its own folder with `uvx`); when you enable it, it asks for the dollar limit (default 20, at API list prices), the repeats before a call is refused (4) and the subagent nesting (3), and those override the limits in its hooks.
@@ -230,7 +261,7 @@ Every tool reads local files only (the session's transcript, the guard's state, 
   {"mcpServers": {"agent-tracer": {"command": "uvx", "args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]}}}
   ```
 
-The guard's hooks are Claude Code's ([The guard for Claude Code](#the-guard-for-claude-code)); agent-tracer itself calls no model, so there is no engine or key to choose. A run traced in your own agent on a model of your own server is recorded as local, with no API cost ([Configuration](#configuration)).
+The guard's hooks are Claude Code's ([The guard for Claude Code](#the-guard-for-claude-code)) and Codex's ([The guard for Codex](#the-guard-for-codex)); agent-tracer itself calls no model, so there is no engine or key to choose. A run traced in your own agent on a model of your own server is recorded as local, with no API cost ([Configuration](#configuration)).
 
 ## Plan usage: where the 5-hour window went
 
@@ -240,7 +271,7 @@ The most-reacted Claude Code issues are about limits: "Instantly hitting usage l
 - **Days** (UTC): the price per prompt and the share of tokens written to the cache, flagged when either is 1.5 times or more the median of the days before (three or more): a cache expiring more often, or prompts getting dearer.
 - **With the plan's own figures**: Claude Code gives a status line command `rate_limits.five_hour` and `seven_day` (`used_percentage`, `resets_at`), for Pro, Max and Ultra subscribers only ([status line docs](https://code.claude.com/docs/en/statusline)). `agent-tracer statusline` as the status line records each change of them (and prints the windows and the session's API-equivalent cost). `agent-tracer limits` then says, day by day, how many points of the 5-hour window each API-equivalent dollar used, and flags a day when the plan counted 1.5 times or more of its window per dollar than before: the #38335 complaint, measured. A session the status line saw on a plan is imported as plan-billed.
 
-Anthropic does not publish how a plan's limits weigh input, output and cache tokens, so shares are by price at API list rates, and tokens are shown beside them; the page says so.
+Anthropic does not publish how a plan's limits weigh input, output and cache tokens, so shares are by price at API list rates, and tokens are shown beside them; the page says so. For Codex sessions the same windows and days are shown, with the plan's own figures taken from the `rate_limits` in the rollouts ([Codex sessions](#codex-sessions)); Claude Code and Codex are different plans, so one is shown at a time.
 
 ```sh
 agent-tracer limits                                  # the latest windows, their top prompts, and the days
@@ -275,6 +306,27 @@ At session start the guard also tells the agent its limits (`additionalContext`)
 **In the viewer.** Each refusal says `[agent-tracer guard: block|stop <limit> <value>]`, which Claude Code keeps in the tool's result, so an imported session the guard stopped shows as stopped, with the loop and where it was refused, in `agent-tracer show`, the viewer and the browser alike.
 
 **What it cannot do.** It acts at tool calls and prompts: a reply already being written, or a turn that calls no tool, runs to its end, and the transcript is written a moment behind the conversation, so the limit can be passed by the calls in flight. A model the price table does not have is counted in tokens and calls but not dollars, and the guard says so once (the library's guard stops instead; stopping every session on a new model's first day would be worse here). It fails open: an error of its own is written to `errors.log` in its state folder (`~/.agent-tracer/claude-code`, or `$AGENT_TRACER_STATE`) and never blocks the session. It keeps one small JSON file per session there, and reads nothing in `~/.claude` but the transcripts Claude Code names in each hook call.
+
+## The guard for Codex
+
+The same guard, for Codex sessions: Codex has hooks too, enabled by default, and a `PreToolUse` hook can deny a tool call ([hooks reference](https://learn.chatgpt.com/docs/hooks), read 2026-12-01). Nothing else limits an interactive Codex session either: users report the limit cost per token jumping 10-20x ([codex#28879](https://github.com/openai/codex/issues/28879)) and burning tokens very fast ([#14593](https://github.com/openai/codex/issues/14593), 284 reactions, 630 comments).
+
+```sh
+agent-tracer guard install --agent codex --usd 20     # shows the change to ~/.codex/hooks.json and asks first
+# then, in Codex, review and trust the hooks: /hooks   (Codex runs no hook it has not been told to trust)
+agent-tracer guard status                             # Claude Code's and Codex's sessions, each labelled
+agent-tracer guard uninstall --agent codex
+```
+
+| Limit | When it acts | What happens |
+|---|---|---|
+| `--usd`, `--tokens`, `--steps` | before every tool call, after every tool call, and on every prompt | Spend is read from the session's own rollout (`transcript_path`) and its subagents' (found by the id `SubagentStart` gives), counted as the importer counts it, priced at API list prices, whoever pays. At 80% it warns once; at the limit every further tool call is denied with a reason that tells the model to stop and tell you, the next tool result is answered with `continue: false` and a `stopReason`, and a new prompt is refused (`decision: "block"`) until `agent-tracer guard reset SESSION` or a new session. |
+| `--repeats` (default 4) | before every tool call | The same tool call with the same result 4 times in a row (how long it took is not part of the result): refused once, and if it is asked for again the session is stopped as above. |
+| API key warning | at session start | `CODEX_API_KEY` or `OPENAI_API_KEY` set in the shell: `codex exec` bills the API with the first instead of your ChatGPT plan ([Codex non-interactive docs](https://learn.chatgpt.com/docs/non-interactive-mode)), and the second can bill the API if Codex is signed in with a key. The guard says so, never shows or stores the key. |
+
+**How a stop differs from Claude Code's.** Codex's `PreToolUse` does not support `continue` or `stopReason` (it marks the hook failed and the call goes ahead), so a stop there is a denial of everything that follows; `PostToolUse` and `SessionStart` do take `continue: false`, and `UserPromptSubmit` blocks. Whether Codex ends the turn at `continue: false` is not stated in its docs, and Codex was not run to find out (this work never runs the real `codex`): what holds is that no further tool runs and the next prompt is refused. The tests feed the hook the events the docs list, and check the JSON it answers.
+
+**What it cannot do.** Codex's hooks do not say which subagent a call came from, so the nesting depth is not capped (the subagents' spend is counted); it acts at tool calls and prompts, so a reply already being written runs to its end and a limit can be passed by the request in flight; and a model or service tier the price table has no rate for is counted in tokens and calls, not dollars, and the guard says so once. It fails open, keeps one small JSON file per session in `~/.agent-tracer/codex` (or `$AGENT_TRACER_STATE`), and reads nothing in `~/.codex` but the rollouts Codex names. Each refusal says `[agent-tracer guard: ...]`; if Codex keeps the refusal's text in the tool's result in the rollout, an imported session shows where the guard acted, as Claude Code's does (not verified here).
 
 ## Quick start
 
@@ -351,8 +403,9 @@ Everything is optional. Keys come only from the environment and are never writte
 | `AGENT_TRACER_BUDGETS` | `<runs>/budgets.sqlite` | The shared budgets file that `SharedBudget()` (with no path), `agent-tracer budgets` and the viewer's costs page use. |
 | `AGENT_TRACER_PORT` | `8040` | The host port compose publishes the viewer on (on 127.0.0.1). |
 | `AGENT_TRACER_LOG_LEVEL` | `warning` | The viewer's server log level. |
-| `AGENT_TRACER_STATE` | `~/.agent-tracer/claude-code` | Where the guard's Claude Code hook keeps a small JSON file per session (spend read so far, where it acted) and its `errors.log`. |
+| `AGENT_TRACER_STATE` | `~/.agent-tracer/claude-code` (Codex: `~/.agent-tracer/codex`) | Where the guard's hooks keep a small JSON file per session (spend read so far, where it acted) and their `errors.log`. |
 | `AGENT_TRACER_GUARD_USD`, `_TOKENS`, `_STEPS`, `_REPEATS`, `_DEPTH` | unset | Override the limits the guard's hook was installed with; `off` turns one off. |
+| `CODEX_HOME` | unset | Codex's own setting: where `import codex` looks (`$CODEX_HOME/sessions` and `archived_sessions`) and where `guard install --agent codex` writes `hooks.json`. Unset, `~/.codex`. |
 | `CLAUDE_CONFIG_DIR` | unset | Claude Code's own setting: where `import claude-code` looks first (`$CLAUDE_CONFIG_DIR/projects`; a comma-separated list is read whole). Unset, it reads `~/.claude/projects` and `~/.config/claude/projects`. |
 
 | Command | Flags |
@@ -361,13 +414,14 @@ Everything is optional. Keys come only from the environment and are never writte
 | `agent-tracer demo` | `--runs DIR`, `--live` (the last run takes about a minute), `--fast` (no simulated latency), `--out FILE` (only the six-run file), `--model provider:model` (one real run instead; $0.25 limit). |
 | `agent-tracer budgets [FILE]` | FILE is a budgets file or the folder holding `budgets.sqlite` (default `$AGENT_TRACER_BUDGETS`, else the runs folder's); `--period YYYY-MM-DD` or `YYYY-MM`. |
 | `agent-tracer replay` | `--data DIR` (default `replay/data`), `--out DIR` (default `_site`): the static replay site. `--record-demo` records the demo's runs into `DIR/demo` instead, on a fixed clock. |
+| `agent-tracer import codex [PATH]` | PATH is a folder of rollouts or one rollout (default: `$CODEX_HOME/sessions` and `archived_sessions`, else `~/.codex/...`). `--out DIR` (default `<runs>/codex`), `--billing`, `--content`, `--user` as for Claude Code. Also writes `codex-rate-limits.json` beside the run files. |
 | `agent-tracer import claude-code [PATH]` | PATH is a projects folder, one project's folder or one transcript (default: as `CLAUDE_CONFIG_DIR` above). `--out DIR` (default `<runs>/claude-code`), `--billing plan\|api\|local\|unknown` (who paid; default unknown), `--content masked\|none` (default masked), `--user NAME` (default: the user in each project's path). |
-| `agent-tracer guard install` | `--scope user\|project\|local` (default user), `--usd` (default 20), `--tokens`, `--steps`, `--repeats` (default 4, 0 off), `--depth` (default 3, 0 off), `--no-api-key-warning`, `--yes` (write without asking). `uninstall --scope ... [--yes]`, `status [SESSION]`, `reset SESSION`. |
+| `agent-tracer guard install` | `--agent claude-code\|codex` (default claude-code), `--scope user\|project\|local` (default user; Codex has no local),  `--usd` (default 20), `--tokens`, `--steps`, `--repeats` (default 4, 0 off), `--depth` (default 3, 0 off), `--no-api-key-warning`, `--yes` (write without asking). `uninstall --scope ... [--yes]`, `status [SESSION]`, `reset SESSION`. |
 | `agent-tracer waste [RUNS]` | The waste and loops in imported coding-agent sessions, added up by kind, then the worst runs with each finding. `--top N` (default 10). |
-| `agent-tracer limits [RUNS]` | Plan usage: the latest 5-hour windows with their top prompts and share of the week, the days and their flags; with the status line's record, the share of the window per API-equivalent dollar, by day. `--windows N` (default 10), `--snapshots FILE` (default `rate-limits.jsonl` in the guard's state folder). |
+| `agent-tracer limits [RUNS]` | Plan usage: the latest 5-hour windows with their top prompts and share of the week, the days and their flags; with the status line's record, the share of the window per API-equivalent dollar, by day. `--windows N` (default 10), `--snapshots FILE` (default `rate-limits.jsonl` in the guard's state folder; for Codex, `codex-rate-limits.json` under the runs folder), `--source claude-code\|codex` (different plans; default the one used most recently). |
 | `agent-tracer statusline` | Claude Code's status line: records the plan's 5-hour and weekly figures, prints a short line. `--then "<command>"` runs your own status line with the same input and prints its line instead. `guard install --statusline` sets it up. |
 | `agent-tracer-mcp` | The MCP server, over stdio (needs the `mcp` extra, above). Reads `CLAUDE_CONFIG_DIR` and `AGENT_TRACER_STATE` as above. |
-| `agent-tracer hook claude-code` | What the installed hooks run: one hook event as JSON on stdin, the decision as JSON on stdout. Takes the same limit flags. |
+| `agent-tracer hook claude-code\|codex` | What the installed hooks run: one hook event as JSON on stdin, the decision as JSON on stdout. Takes the same limit flags. |
 | `agent-tracer costs [RUNS]` | `--by customer\|user\|day` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`). RUNS defaults to the runs folder. |
 
 **Models.** The library calls no model of its own: it traces yours, and the viewer only reads files. Where models do appear:

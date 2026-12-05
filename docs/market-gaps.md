@@ -113,7 +113,7 @@ API-equivalent dollar by day, flagged when it jumps. On the costs page (site inc
 - How the plan weighs tokens is not published; shares are by API-equivalent price, which may not be how the plan counts.
 - Windows from transcripts alone are approximations of Claude's; only the status line's `resets_at` gives the real ones,
   and only for sessions run with it. Usage from other devices or claude.ai is not in these files.
-- Codex's own `rate_limits` events (in its session logs) are read with Codex sessions, below.
+- Codex's own `rate_limits` events (in its rollouts) are read with Codex sessions (section 6).
 
 ## 5. A local MCP server over the session's own spend, and a Claude Code plugin
 
@@ -137,3 +137,45 @@ configuration for Codex, Cursor, Gemini CLI and Antigravity.
   `pip install agent-tracer` stays light, so the uvx command adds it with `--with "mcp>=2.3.0"` (22 packages without it,
   45 with, as `uvx` installed them) and `agent-tracer-mcp` says how to get it when it is missing.
 - The MCP server reads Claude Code's sessions only.
+
+## 6. Codex sessions: imported, counted correctly, and guarded
+
+**The gap.** The coding agent with the second largest demand has the same gaps as Claude Code, and its usage trackers have
+a worse accounting record:
+
+- ccusage counted Codex subagent sessions 91 times over, because a subagent's rollout begins with its parent's history,
+  usage included ([ccusage#950](https://github.com/ccusage/ccusage/issues/950)), and some days 10 to 20 times
+  ([ccusage#1434](https://github.com/ccusage/ccusage/issues/1434)).
+- "Rate-limit cost per token jumped ~10-20x since June 16, draining the 5h budget in 2-3 prompts" (364 reactions), proven
+  by the reporter from Codex's `token_count` and `rate_limits` events ([openai/codex#28879](https://github.com/openai/codex/issues/28879));
+  "Burning tokens very fast" (284 reactions, 630 comments, [#14593](https://github.com/openai/codex/issues/14593));
+  "Show global usage and reset time for 5h/weekly guardrails" (140 reactions, [#1986](https://github.com/openai/codex/issues/1986)).
+- Cost allocation by team or cost centre is requested ([#7821](https://github.com/openai/codex/issues/7821), [#19897](https://github.com/openai/codex/issues/19897)).
+- Nothing limits an interactive Codex session at a budget or breaks a loop. Codex has hooks now, and the docs say a
+  `PreToolUse` hook can deny a call ([hooks](https://learn.chatgpt.com/docs/hooks)); the notes of 2026-12-01 could not
+  confirm that from the docs alone, so it was checked against the current reference before building (read 2026-12-01:
+  `hookSpecificOutput.permissionDecision: "deny"`, or exit 2).
+
+**What agent-tracer does.** `agent-tracer import codex`, and the same import in the browser on the site (drop
+`~/.codex/sessions`, alone or with Claude Code's folder): each rollout a run, each subagent a run under it. A request is
+counted when the running total advances, so a repeated `token_count` adds nothing; a fork's or subagent's replay of its
+parent's history is matched against the parent's rollout and not counted again; cached input at the cache price; an
+unpriced model or service tier unknown, never $0; shell tools as `Bash` with their exit codes, so retry storms and loops
+are found; secrets masked. `rate_limits` are kept and `agent-tracer limits` sets them against the work. The guard runs
+as Codex hooks: `agent-tracer guard install --agent codex` (dollar, token and call limits from the rollout, the
+block-then-stop loop rule, the API-key warning). See the README, [Codex sessions](../README.md#codex-sessions) and
+[The guard for Codex](../README.md#the-guard-for-codex).
+
+**Still open.**
+- The rollout format is not a documented interface and was learned from ccusage's notes and Codex's hook docs, not from a
+  real `~/.codex` (this build must not read one): the rules are tested on made-up rollouts. A format change can break them.
+- The requests of a remote compaction (`token_usage_record` items) are not counted; `.jsonl.zst` rollouts and the older
+  layout without `session_meta` are not read.
+- A fork or subagent whose parent's rollout is not among the files may be counted twice for the replayed history (the
+  import says so).
+- Codex's hooks do not say which subagent a call came from, so subagent nesting cannot be capped.
+- The docs do not say whether `continue: false` ends Codex's turn, and `PreToolUse` cannot send it; a stop is every
+  further tool call denied, `PostToolUse` `continue: false`, and the next prompt blocked. Codex was not run to see more.
+- Hooks must be reviewed and trusted in Codex (`/hooks`) before they run; `guard install` cannot do that for the user.
+- The MCP server (section 5) reads Claude Code's sessions only.
+
