@@ -26,11 +26,16 @@ def _limit_flags(p: argparse.ArgumentParser, defaults: hook.Limits) -> None:
 
 
 def _limits(args: argparse.Namespace, env: dict[str, str] | None = None) -> hook.Limits:
-    """The limits as given, each overridden by AGENT_TRACER_GUARD_<NAME> when that is set (to a number, or to "off")."""
+    """The limits as given, each overridden by AGENT_TRACER_GUARD_<NAME> (or the plugin's option, CLAUDE_PLUGIN_OPTION_<NAME>)
+    when that is set (to a number, or to "off")."""
     env = os.environ if env is None else env
     values = {}
     for name, var in GUARD_ENV.items():
         v = getattr(args, name)
+        for key in (var, f"CLAUDE_PLUGIN_OPTION_{name.upper()}"):
+            if env.get(key, "").strip():
+                var = key
+                break
         if env.get(var, "").strip():
             raw = env[var].strip().lower()
             v = None if raw in ("off", "none", "0") else (float(raw) if name == "usd" else int(raw))

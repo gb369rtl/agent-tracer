@@ -186,6 +186,52 @@ With `--content none` the arguments are hashes, so repeated reads (which need th
 
 What it does not read: anything in `~/.claude` other than the session transcripts (never a credential file), and Claude Code's OpenTelemetry export (that is a live stream, not a file; agent-tracer's own spans go to any OTLP backend).
 
+## Use it with your own AI tool
+
+**As a Claude Code plugin**: the guard's hooks for every session, and the MCP server below, with a skill (`/agent-tracer:spend`) that asks it what the session has spent. It needs [uv](https://docs.astral.sh/uv/) (the plugin runs from its own folder with `uvx`); when you enable it, it asks for the dollar limit (default 20, at API list prices), the repeats before a call is refused (4) and the subagent nesting (3), and those override the limits in its hooks.
+
+```
+/plugin marketplace add gb369rtl/agent-tracer
+/plugin install agent-tracer@agent-tracer
+```
+
+The manifest is [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), listed by [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json); its hooks are [`hooks/hooks.json`](hooks/hooks.json). They follow the [plugin manifest reference](https://code.claude.com/docs/en/plugins-reference) and the [marketplace docs](https://code.claude.com/docs/en/plugin-marketplaces) as read on 2026-12-01, and [`tests/test_plugin.py`](tests/test_plugin.py) holds those rules. `claude plugin validate .` passes (run on 2026-12-05); with `--profile directory` it also asks for a `LICENSE` and an icon, which a submission to Anthropic's plugin directory would need and this repository does not have yet.
+
+**The MCP server** (stdio), for Claude Code, Codex, Cursor, Gemini CLI, Antigravity or any MCP client, with no install step:
+
+```sh
+uvx --from git+https://github.com/gb369rtl/agent-tracer --with "mcp>=2.3.0" agent-tracer-mcp
+```
+
+The MCP SDK is an optional extra, so the guard's hooks (which run on every tool call) and `pip install agent-tracer` stay light: the command above adds it with `--with`, and `pip install "agent-tracer[mcp]"` installs it for a local `agent-tracer-mcp`. Run without it, the command says so and prints how to get it.
+
+| Tool | What it answers |
+|---|---|
+| `budget_left` | What this session has spent and has left against the guard's limits (API-equivalent dollars, tokens, model calls), whether the guard stopped it, and the plan's own 5-hour and weekly figures when the status line recorded them ([#81691](https://github.com/anthropics/claude-code/issues/81691): "The model doing the planning knows none of it"). |
+| `loop_suspects` | The same call repeating right now with the same result (as the guard counts it), and the retry storms, loops and repeated reads so far, with what each cost. |
+| `spend_by_subagent` | The session and each subagent: model calls, tool calls, tokens, the price at API list rates and the share of each. |
+| `session_summary` | The viewer's verdict, models, who paid, subagents, where the guard acted, the waste found, secrets masked. |
+| `recent_sessions` | The sessions it can see, newest first. |
+
+Every tool reads local files only (the session's transcript, the guard's state, the status line's record), changes nothing and calls no model: your own client's model does the reasoning. The annotations say so (`readOnlyHint`, no `destructiveHint`, no `openWorldHint`). With no session named, a tool uses the session the guard saw last, else the newest transcript. Text quoted from a session is marked as data, not instructions. Configuration, each checked against the tool's own docs on 2026-12-01:
+
+- **Claude Code** (without the plugin): `claude mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with "mcp>=2.3.0" agent-tracer-mcp`
+- **Codex**: `codex mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with "mcp>=2.3.0" agent-tracer-mcp`, or in `~/.codex/config.toml` ([Codex MCP docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)):
+
+  ```toml
+  [mcp_servers.agent-tracer]
+  command = "uvx"
+  args = ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]
+  ```
+
+- **Cursor**: `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every project ([Cursor MCP docs](https://cursor.com/docs/context/mcp), which now redirect to Grok Build's page of the same content); **Gemini CLI**: `~/.gemini/settings.json` or the project's `.gemini/settings.json` ([Gemini CLI MCP docs](https://geminicli.com/docs/tools/mcp-server)); **Antigravity CLI**: `~/.gemini/config/mcp_config.json`, or `<workspace>/.agents/mcp_config.json` ([Antigravity MCP docs](https://antigravity.google/docs/mcp?tab=cli)). All three take the same entry:
+
+  ```json
+  {"mcpServers": {"agent-tracer": {"command": "uvx", "args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]}}}
+  ```
+
+The guard's hooks are Claude Code's ([The guard for Claude Code](#the-guard-for-claude-code)); agent-tracer itself calls no model, so there is no engine or key to choose. A run traced in your own agent on a model of your own server is recorded as local, with no API cost ([Configuration](#configuration)).
+
 ## Plan usage: where the 5-hour window went
 
 The most-reacted Claude Code issues are about limits: "Instantly hitting usage limits with Max subscription" ([#16157](https://github.com/anthropics/claude-code/issues/16157), 697 reactions), "the usage limit is now hit within 1-2 hours instead of the usual full 5-hour window" with "the exact same workload" ([#38335](https://github.com/anthropics/claude-code/issues/38335), 476), and users prove regressions by hand from their session files ([#46829](https://github.com/anthropics/claude-code/issues/46829)). For imported sessions not billed to an API key, the viewer's costs page (on the site too) and `agent-tracer limits` show:
@@ -320,6 +366,7 @@ Everything is optional. Keys come only from the environment and are never writte
 | `agent-tracer waste [RUNS]` | The waste and loops in imported coding-agent sessions, added up by kind, then the worst runs with each finding. `--top N` (default 10). |
 | `agent-tracer limits [RUNS]` | Plan usage: the latest 5-hour windows with their top prompts and share of the week, the days and their flags; with the status line's record, the share of the window per API-equivalent dollar, by day. `--windows N` (default 10), `--snapshots FILE` (default `rate-limits.jsonl` in the guard's state folder). |
 | `agent-tracer statusline` | Claude Code's status line: records the plan's 5-hour and weekly figures, prints a short line. `--then "<command>"` runs your own status line with the same input and prints its line instead. `guard install --statusline` sets it up. |
+| `agent-tracer-mcp` | The MCP server, over stdio (needs the `mcp` extra, above). Reads `CLAUDE_CONFIG_DIR` and `AGENT_TRACER_STATE` as above. |
 | `agent-tracer hook claude-code` | What the installed hooks run: one hook event as JSON on stdin, the decision as JSON on stdout. Takes the same limit flags. |
 | `agent-tracer costs [RUNS]` | `--by customer\|user\|day` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`). RUNS defaults to the runs folder. |
 

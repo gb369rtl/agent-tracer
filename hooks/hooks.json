@@ -1,0 +1,74 @@
+{
+  "description": "agent-tracer's guard: per-session limits at API list prices, a loop of one failing call refused then stopped, subagent nesting capped, a warning when an API key can bill instead of the plan. The limits come from the plugin's options (CLAUDE_PLUGIN_OPTION_USD, _REPEATS, _DEPTH), which override the ones written here.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from \"${CLAUDE_PLUGIN_ROOT}\" agent-tracer hook claude-code --usd 20 --repeats 4 --depth 3",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from \"${CLAUDE_PLUGIN_ROOT}\" agent-tracer hook claude-code --usd 20 --repeats 4 --depth 3",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from \"${CLAUDE_PLUGIN_ROOT}\" agent-tracer hook claude-code --usd 20 --repeats 4 --depth 3",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from \"${CLAUDE_PLUGIN_ROOT}\" agent-tracer hook claude-code --usd 20 --repeats 4 --depth 3",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from \"${CLAUDE_PLUGIN_ROOT}\" agent-tracer hook claude-code --usd 20 --repeats 4 --depth 3",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uvx --from \"${CLAUDE_PLUGIN_ROOT}\" agent-tracer hook claude-code --usd 20 --repeats 4 --depth 3",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

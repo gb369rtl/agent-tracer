@@ -20,6 +20,11 @@ ui = [
     "fastapi>=0.165.0",
     "uvicorn>=0.54.0",
 ]
+# the MCP server: agent-tracer-mcp (an extra, so the guard's hook and `pip install agent-tracer` stay light; the uvx
+# command adds it with --with "mcp>=2.3.0", and a test holds the two to the same pin)
+mcp = [
+    "mcp>=2.3.0",
+]
 # the bundled client for the four providers, used by `agent-tracer demo --model` and the sample agent
 providers = [
     "anthropic>=2.11.0",
@@ -33,7 +38,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "agent-tracer[ui,providers]",
+    "agent-tracer[ui,providers,mcp]",
     "playwright>=1.65.2",
     "pytest>=9.2.0",
 ]
@@ -44,3 +49,4 @@ pythonpath = ["tests"]
 
 [project.scripts]
 agent-tracer = "agent_tracer.cli:main"
+agent-tracer-mcp = "agent_tracer.mcp_launch:main"

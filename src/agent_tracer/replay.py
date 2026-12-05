@@ -554,7 +554,14 @@ def landing(real: list[RunSummary], demo: list[RunSummary], views: dict[str, Run
 
 <section aria-labelledby="own-tool">
   <h2 id="own-tool">Use it with your own AI tool</h2>
-  <p>On your own machine, with agent-tracer installed from this repository (below), read every Claude Code session into a runs folder and open it in the viewer. It reads only the session transcripts, never a credential file, and masks secrets before it writes anything:</p>
+  <p>In Claude Code, add it as a plugin: the guard's hooks for every session, and an MCP server the agent can ask what the session has spent, what is left and whether it is looping. It needs <a href="https://docs.astral.sh/uv/">uv</a>; the plugin asks for the dollar limit, the repeats and the nesting depth when you enable it.</p>
+  <pre class="code"><code>/plugin marketplace add gb369rtl/agent-tracer
+/plugin install agent-tracer@agent-tracer</code></pre>
+  <p>The MCP server alone, for any client: its tools (<code>budget_left</code>, <code>loop_suspects</code>, <code>spend_by_subagent</code>, <code>session_summary</code>, <code>recent_sessions</code>) read local files only, change nothing and call no model; your own client's model does the reasoning.</p>
+  <pre class="code"><code>codex mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with "mcp>=2.3.0" agent-tracer-mcp
+# Cursor (.cursor/mcp.json), Gemini CLI (~/.gemini/settings.json), Antigravity (~/.gemini/config/mcp_config.json):
+{{"mcpServers": {{"agent-tracer": {{"command": "uvx", "args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]}}}}}}</code></pre>
+  <p>Or on your own machine, with agent-tracer installed from this repository (below), read every Claude Code session into a runs folder and open it in the viewer. It reads only the session transcripts, never a credential file, and masks secrets before it writes anything:</p>
   <pre class="code"><code>agent-tracer import claude-code            # ~/.claude/projects, or a folder you name
 agent-tracer ui                            # http://127.0.0.1:8040</code></pre>
   <p>Add <code>--billing plan</code> or <code>--billing api</code> to say who paid, and <code>--content none</code> to keep only the figures, no text at all. More in the <a href="{REPO}#claude-code-sessions">README</a>.</p>

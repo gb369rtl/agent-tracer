@@ -114,3 +114,26 @@ API-equivalent dollar by day, flagged when it jumps. On the costs page (site inc
 - Windows from transcripts alone are approximations of Claude's; only the status line's `resets_at` gives the real ones,
   and only for sessions run with it. Usage from other devices or claude.ai is not in these files.
 - Codex's own `rate_limits` events (in its session logs) are read with Codex sessions, below.
+
+## 5. A local MCP server over the session's own spend, and a Claude Code plugin
+
+**The gap.** "Claude Code knows exactly how much of the subscription is left, how many tasks are running, and what each
+of them has spent. The model doing the planning knows none of it" ([#81691](https://github.com/anthropics/claude-code/issues/81691));
+"Agents cannot query their own token consumption" ([#10388](https://github.com/anthropics/claude-code/issues/10388), closed).
+The MCP servers of Logfire, Langfuse, Phoenix, Braintrust and LangSmith need their vendor's backend; ccusage's reports
+daily and monthly totals only ([ccusage MCP](https://www.mintlify.com/ryoppippi/ccusage/advanced/mcp-server)); query
+tools that aggregate beat span dumps ([Pydantic](https://pydantic.dev/articles/observability-tools-agents-want)).
+
+**What agent-tracer does.** `agent-tracer-mcp` (stdio, `uvx --from git+...`, no install step): `budget_left`,
+`loop_suspects`, `spend_by_subagent`, `session_summary`, `recent_sessions`, read-only over local files, no model, no
+sampling. A Claude Code plugin bundles it with the guard's hooks and a skill; the README gives the checked
+configuration for Codex, Cursor, Gemini CLI and Antigravity.
+
+**Still open.**
+- `claude plugin validate .` passes (2026-12-05). Only a submission to the plugin directory (`--profile directory`) would
+  also need a `LICENSE` and an icon, which this repository does not have; neither is added here (the licence is the
+  owner's choice).
+- `mcp` is an optional extra, not a core dependency: the guard's hooks run on every tool call and the plain
+  `pip install agent-tracer` stays light, so the uvx command adds it with `--with "mcp>=2.3.0"` (22 packages without it,
+  45 with, as `uvx` installed them) and `agent-tracer-mcp` says how to get it when it is missing.
+- The MCP server reads Claude Code's sessions only.
