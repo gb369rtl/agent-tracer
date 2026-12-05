@@ -190,6 +190,8 @@ What it does not read: anything in `~/.claude` other than the session transcript
 
 Codex keeps every session as a rollout, `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl` (`~/.codex/sessions` by default; archived ones in `archived_sessions` beside it). agent-tracer reads them into runs the way it reads Claude Code's: each session a run, each subagent a run under it, every request a model call and every tool call a span, with tokens and the price at API list rates. The trackers people use have miscounted these files: subagent rollouts replay the parent's usage, so ccusage counted them 91 times over ([ccusage#950](https://github.com/ccusage/ccusage/issues/950)), and some days 10 to 20 times ([#1434](https://github.com/ccusage/ccusage/issues/1434)).
 
+![Made-up Codex and Claude Code sessions from three people in one runs folder: each session and its subagents listed with who ran it, the model, calls, tokens and the price at API list prices, a Codex session on gpt-5.3-codex shown as "?" because that model has no price, a retry storm and a loop marked as waste](docs/codex-and-claude-code-runs.png)
+
 **In the browser:** on [the site](https://gb369rtl.github.io/agent-tracer/#codex), choose or drop `~/.codex/sessions` (on Windows `%USERPROFILE%\.codex\sessions`), alone or with Claude Code's folder; Claude Code transcripts and Codex rollouts are told apart by what is in them. Nothing is uploaded. **On your machine:**
 
 ```sh
@@ -216,6 +218,26 @@ agent-tracer ui                                     # the runs folder, with the 
 **Who paid** is not in the rollouts: say it with `--billing plan` (a ChatGPT plan), `api` or `local`, as for Claude Code. Secrets are masked by default (the same patterns, `--content none` keeps only figures), and the browser's import is [`web/sessions.js`](src/agent_tracer/web/sessions.js), held equal to the command's by the tests.
 
 **Not read yet:** requests that remote compaction makes (a `token_usage_record` item with no `token_count` of its own) are not counted, compressed rollouts (`.jsonl.zst`) are not read (the import says how many it skipped), and the older rollout layout from before 2025-09 (no `session_meta` wrapper) is skipped and named. Nothing in `~/.codex` is read but the rollouts: not its auth, config or history files.
+
+## A team's rollup, with no service
+
+Several developers on Claude Code and Codex, and nobody can say what a repository or a branch costs: ccusage's multi-device request has been open since June 2025 ([ccusage#222](https://github.com/ccusage/ccusage/issues/222)), "unified usage stats across machines" was closed ([claudeissues #15434](https://claudeissues.com/issue/15434-feature-request-unified-usage-stats-across-machines-and-claude-interfaces)), a team asked for the branch on every event "to attribute sessions, cost and activity to the piece of work being done, not just the repository" ([#102277](https://github.com/anthropics/claude-code/issues/102277)), and Codex users ask for a cost centre ([codex#7821](https://github.com/openai/codex/issues/7821)). The answers on offer are an SSH fan-out, a Grafana stack, or a paid backend. Here each person imports their own sessions (`import claude-code` and `import codex` tag every run with its user, `repo:` and `branch:` from the folder it ran in), shares the runs folder however the team shares files, and one person merges them:
+
+```sh
+agent-tracer merge alice/runs bob/runs carol/runs --out team/    # copies the run files; a run in more than one folder is counted once
+agent-tracer costs team/ --by user                               # or --by repo, --by branch, --by day, --by customer
+agent-tracer ui --runs team/                                     # the same on the costs page: by user | by repo | by branch
+```
+
+![The costs page over three people's merged folders, by repository: shop and api, their runs, calls, tokens, cost at API list prices with a lower bound where two runs have no price, share, and the users in each](docs/team-costs-by-repo.png)
+
+On a phone (390 px wide) the same page, by branch, with each branch shown with its repository and who worked on it:
+
+![The costs page on a 390 px phone, by branch: six branches, each with its repository, runs, calls, cost, share and users](docs/team-costs-by-branch-phone.png)
+
+Every run's ids come from its content (a session id, a message id, a tool call id), so merging is only copying: a file already there with the same bytes is skipped, a file of the same name with different bytes (the same session imported at two moments) is kept beside it under a name with its hash, and the viewer and `costs` read each span once, so nothing is counted twice. Codex's plan figures are merged by record. The shared budgets file (`budgets.sqlite`) is one machine's ledger and is not merged. A branch is shown with its repository (`main (shop)`), since `main` is in every one; a group opens the runs index filtered to it (`repo:shop`, `branch:main repo:shop`, also in the search box). In the browser, drop several folders at once, or the merged one: nothing is uploaded.
+
+Who a run is for comes from the user in the session's path (`/home/<user>`, `/Users/<user>`), or `--user` at import; the transcripts do not say more. Cost is at API list prices, whoever pays, so a team's plan seats are not turned into dollars (Anthropic says usage inside a Team seat's allowance "isn't metered in dollars", [costs doc](https://code.claude.com/docs/en/costs.md)); tests: [`tests/test_rollup.py`](tests/test_rollup.py), on made-up sessions imported by four "people" on five machines.
 
 ## Use it with your own AI tool
 
@@ -422,7 +444,8 @@ Everything is optional. Keys come only from the environment and are never writte
 | `agent-tracer statusline` | Claude Code's status line: records the plan's 5-hour and weekly figures, prints a short line. `--then "<command>"` runs your own status line with the same input and prints its line instead. `guard install --statusline` sets it up. |
 | `agent-tracer-mcp` | The MCP server, over stdio (needs the `mcp` extra, above). Reads `CLAUDE_CONFIG_DIR` and `AGENT_TRACER_STATE` as above. |
 | `agent-tracer hook claude-code\|codex` | What the installed hooks run: one hook event as JSON on stdin, the decision as JSON on stdout. Takes the same limit flags. |
-| `agent-tracer costs [RUNS]` | `--by customer\|user\|day` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`). RUNS defaults to the runs folder. |
+| `agent-tracer merge DIR [DIR...]` | `--out DIR` (required, and not one of the folders): copies the run files of several runs folders into one, a run in more than one counted once; prints what was copied, what was already there and how many runs there are together. |
+| `agent-tracer costs [RUNS]` | `--by customer\|user\|day\|repo\|branch` (days are UTC), `--format table\|csv`, `--status STATUS`, `-q WORDS` (the viewer's search, including `customer:acme`, `user:u-1042`, `tag:chat`, `day:2026-11-26`, `repo:shop`, `branch:main`). RUNS defaults to the runs folder. |
 
 **Models.** The library calls no model of its own: it traces yours, and the viewer only reads files. Where models do appear:
 
@@ -527,7 +550,7 @@ agent-tracer runs RUNFILE                     # every run in the file or folder,
 agent-tracer show RUNFILE [--run ID] [--all]  # verdict and ledger; --all expands repeated calls
 agent-tracer timeline RUNFILE -o run.html     # the timeline page, one self-contained file
 agent-tracer ui [--runs DIR]                  # the viewer: every run in a folder, live (serve is the same)
-agent-tracer costs [RUNS] --by customer       # cost per customer, user or day; --format csv for a spreadsheet
+agent-tracer costs [RUNS] --by customer       # cost per customer, user, day, repo or branch; --format csv for a spreadsheet
 agent-tracer budgets [FILE]                   # the shared budgets: spent, held and left per customer, user and day
 agent-tracer would-stop RUNFILE --usd 1.00    # which call a lower dollar limit would have refused
 agent-tracer case RUNFILE --case NAME         # the command that makes the run a trajectory-gate case
