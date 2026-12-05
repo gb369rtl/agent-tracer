@@ -31,6 +31,9 @@ WINDOW_NS = 5 * 3600 * 10**9
 WEEK_NS = 7 * 24 * 3600 * 10**9
 JUMP = 1.5
 BEFORE = 3  # days before, at least, for a jump to be called one
+NAMES = {"claude-code": "Claude Code", "codex": "Codex"}
+NOTE_CODEX = ("The sessions do not say how a plan's limits weigh input, cached input and output tokens, so shares here are by price at API "
+              "list rates; tokens are shown beside them. Windows start at the first call not already in one.")
 NOTE = ("Anthropic does not publish how a plan's limits weigh input, output and cache tokens, so shares here are by price at API "
         "list rates; tokens are shown beside them. Windows start at the first call not already in one, as Claude's do.")
 
@@ -49,9 +52,14 @@ def _prompt_text(attrs: dict[str, Any]) -> str:
     return ""
 
 
-def explain(runs: list[RunSummary], traces: dict[str, list[SpanData]]) -> dict[str, Any]:
-    """The plan-usage explainer for these runs (the runs index's summaries, as shown) and their spans."""
-    chosen = [r for r in runs if r.source and r.billing not in ("api", "local")]
+def explain(runs: list[RunSummary], traces: dict[str, list[SpanData]], source: str | None = None) -> dict[str, Any]:
+    """The plan-usage explainer for these runs (the runs index's summaries, as shown) and their spans. Claude Code and Codex
+    are different plans: with sessions of both, `source` picks one, by default the one used most recently."""
+    every = [r for r in runs if r.source and r.billing not in ("api", "local")]
+    sources = sorted({r.source for r in every})
+    if source is None and len(sources) > 1:
+        source = max(every, key=lambda r: (r.last_ns, r.run_id)).source
+    chosen = [r for r in every if source is None or r.source == source]
     by_trace = {r.trace_id: r for r in chosen}
     prompt_of: dict[str, tuple[str, str]] = {}  # a child run's trace -> the (trace, prompt id) that started it
     texts: dict[tuple[str, str], str] = {}
@@ -140,15 +148,21 @@ def explain(runs: list[RunSummary], traces: dict[str, list[SpanData]]) -> dict[s
             if median > 0 and d[field] >= JUMP * median:
                 d["flags"].append({"field": field, "times": round(d[field] / median, 2),
                                    "text": f"{words} {d[field] / median:.1f}x the median of the {len(before)} days before"})
-    return {"note": NOTE, "runs": len(chosen), "windows": windows, "weeks": weeks, "days": day_rows,
+    shown = source or (sources[0] if sources else "")
+    note = NOTE_CODEX if shown == "codex" else NOTE
+    if len(sources) > 1:
+        note += (f" This is {NAMES.get(shown, shown)}'s; the sessions of {' and '.join(NAMES.get(x, x) for x in sources if x != shown)} "
+                 "are on a different plan and are left out.")
+    return {"note": note, "source": shown, "runs": len(chosen), "windows": windows, "weeks": weeks, "days": day_rows,
             "billing": sorted({r.billing or "unknown" for r in chosen})}
 
 
-def window_use(runs: list[RunSummary], traces: dict[str, list[SpanData]], snaps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """With Claude Code's own figures (the status line's rate_limits, as `agent-tracer statusline` records them): for each
-    5-hour window they name, the share of it used and the API-equivalent dollars of the calls in it, by UTC day of the
-    window's start, flagged when the share per dollar is 1.5 times or more the median of the days before."""
-    chosen = {r.trace_id for r in runs if r.source and r.billing not in ("api", "local")}
+def window_use(runs: list[RunSummary], traces: dict[str, list[SpanData]], snaps: list[dict[str, Any]], source: str | None = None) -> list[dict[str, Any]]:
+    """With the plan's own figures (Claude Code's status line, as `agent-tracer statusline` records them, or the `rate_limits`
+    in Codex's rollouts): for each 5-hour window they name, the share of it used and the API-equivalent dollars of the calls
+    in it (of `source`'s sessions), by UTC day of the window's start, flagged when the share per dollar is 1.5 times or more
+    the median of the days before."""
+    chosen = {r.trace_id for r in runs if r.source and r.billing not in ("api", "local") and (source is None or r.source == source)}
     calls = [(s.end_ns, float(s.attrs[sc.COST_USD])) for t in chosen for s in traces.get(t, [])
              if s.attrs.get(sc.OPERATION) in MODEL_OPS and s.attrs.get(sc.COST_USD) is not None]
     used: dict[int, float] = {}

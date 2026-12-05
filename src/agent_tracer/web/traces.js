@@ -670,6 +670,9 @@
 
   // ---- how a plan's usage limits were used (planuse.explain) ---------------------------------------------
   const WINDOW_NS = 5n * 3600n * 1000000000n, WEEK_NS = 7n * 24n * 3600n * 1000000000n, JUMP = 1.5, BEFORE = 3;
+  const PLAN_NAMES = { "claude-code": "Claude Code", codex: "Codex" };
+  const PLAN_NOTE_CODEX = "The sessions do not say how a plan's limits weigh input, cached input and output tokens, so shares here are by price at API " +
+    "list rates; tokens are shown beside them. Windows start at the first call not already in one.";
   const PLAN_NOTE = "Anthropic does not publish how a plan's limits weigh input, output and cache tokens, so shares here are by price at API " +
     "list rates; tokens are shown beside them. Windows start at the first call not already in one, as Claude's do.";
   function promptText(attrs) {
@@ -688,7 +691,15 @@
   }
   const ms = (ns) => Number(ns / 1000000n);
   function planUse(runs, traces) {
-    const chosen = runs.filter((r) => r.source && r.billing !== "api" && r.billing !== "local");
+    const every = runs.filter((r) => r.source && r.billing !== "api" && r.billing !== "local");
+    const sources = [...new Set(every.map((r) => r.source))].sort();
+    let source = null;
+    if (sources.length > 1) {  // different plans: the one used most recently
+      let best = every[0];
+      for (const r of every) if (r.last_ns > best.last_ns || (r.last_ns === best.last_ns && r.run_id > best.run_id)) best = r;
+      source = best.source;
+    }
+    const chosen = every.filter((r) => source === null || r.source === source);
     const byTrace = new Map(chosen.map((r) => [r.trace_id, r]));
     const promptOf = new Map(), texts = new Map(), calls = [];
     const K = (trace, prompt) => trace + "\u0000" + prompt;
@@ -769,7 +780,11 @@
         }
       }
     });
-    return { note: PLAN_NOTE, runs: chosen.length, windows, weeks, days: dayRows, billing: [...new Set(chosen.map((r) => r.billing || "unknown"))].sort() };
+    const shown = source || (sources.length ? sources[0] : "");
+    let note = shown === "codex" ? PLAN_NOTE_CODEX : PLAN_NOTE;
+    if (sources.length > 1) note += ` This is ${PLAN_NAMES[shown] || shown}'s; the sessions of ${sources.filter((x) => x !== shown).map((x) => PLAN_NAMES[x] || x).join(" and ")} ` +
+      "are on a different plan and are left out.";
+    return { note, source: shown, runs: chosen.length, windows, weeks, days: dayRows, billing: [...new Set(chosen.map((r) => r.billing || "unknown"))].sort() };
   }
 
   // ---- what the pages are given: the same JSON as the viewer's /api/runs, /api/costs and /api/run ----------------

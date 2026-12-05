@@ -1,6 +1,7 @@
 // Coding-agent sessions read in the browser: a Claude Code transcript (~/.claude/projects/<project>/<session>.jsonl, and
-// each subagent's <session>/subagents/agent-<id>.jsonl) turned into the same OTLP JSON Lines run files `agent-tracer
-// import claude-code` writes, so the viewer's pages show them. It is agent_tracer/coding/claude_code.py, line for line:
+// each subagent's <session>/subagents/agent-<id>.jsonl) or a Codex rollout (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl)
+// turned into the same OTLP JSON Lines run files `agent-tracer import claude-code` and `import codex` write, so the viewer's
+// pages show them. It is agent_tracer/coding/claude_code.py and codex.py, line for line:
 // the same de-duplication (one response written as a line per content block, copies in resumed sessions, a parent's
 // responses replayed in a subagent's file, the Agent tool's last-request-only totals never added), the same prices, the
 // same masking of secrets, the same ids. tests/test_sessions.py runs this file under Node against the Python importer and
@@ -8,7 +9,7 @@
 (function (root) {
   "use strict";
   const T = root.AgentTracerTraces || (typeof require === "function" ? require("./traces.js") : null);
-  const SOURCE = "claude-code", TEXT_MAX = 2000, RESULT_MAX = 4000;
+  const SOURCE = "claude-code", CODEX = "codex", TEXT_MAX = 2000, RESULT_MAX = 4000;
   const SC = Object.assign({}, T.SC, {
     RESPONSE_MODEL: "gen_ai.response.model", RESPONSE_ID: "gen_ai.response.id", FINISH_REASONS: "gen_ai.response.finish_reasons",
     TOOL_TYPE: "gen_ai.tool.type", SOURCE_VERSION: "agent_tracer.source.version", SESSION_ID: "agent_tracer.session.id",
@@ -207,7 +208,8 @@
 
   function newRun(key, file, session, agentId, main) {
     return { key, file, session, agent_id: agentId, main, calls: [], prompts: [], results: new Map(), when: new Map(), call_line: [],
-      first: null, last: null, version: "", cwd: "", branch: "", links: new Map(), parent: null, agent_type: "", trace: "", guards: [] };
+      first: null, last: null, version: "", cwd: "", branch: "", links: new Map(), parent: null, agent_type: "", trace: "", guards: [],
+      source: SOURCE, provider: "anthropic", parent_key: "" };
   }
 
   function read(files) {
@@ -221,7 +223,7 @@
     }
     parsed.sort((a, b) => (a.subagent !== b.subagent ? (a.subagent ? 1 : -1) : a.first !== b.first ? a.first - b.first : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const stats = { traces: [], runs: 0, subagents: 0, model_calls: 0, tool_calls: 0, copies: 0, replays: 0, synthetic: 0, bad_lines: bad,
-      secrets: 0, unpriced: [], cost: 0, skipped };
+      secrets: 0, unpriced: [], cost: 0, skipped, unverified: 0 };
     const runs = new Map(), seen = new Map(), mainIds = new Map(), dropped = new Set(), linesOf = new Map();
     for (const f of parsed) {
       const mine = [];
@@ -427,6 +429,193 @@
   }
   const wasteUsd = (found) => T.round(T.fsum(found.filter((f) => f.usd != null).map((f) => f.usd)), 8);
 
+
+  // ---- Codex rollouts (coding/codex.py, line for line) ---------------------------------------------------
+  const SHELLS = new Set(["shell", "local_shell", "shell_command", "exec_command", "container.exec"]);
+  const TEXT_RESULT = /^Exit code: (-?[0-9]+)\nWall time: [^\n]*\nOutput:\n([\s\S]*)$/;
+  const tupleOf = (u) => {
+    if (!isDict(u)) return null;
+    const t = [int(u.input_tokens), int(u.cached_input_tokens), int(u.output_tokens)];
+    return t[0] || t[1] || t[2] ? t : null;
+  };
+  function shellCommand(v) {
+    if (Array.isArray(v) && v.length && v.every(isStr)) return v.length >= 3 && ["bash", "sh", "zsh"].includes(v[0]) && ["-lc", "-c"].includes(v[1]) ? v[2] : v.join(" ");
+    return isStr(v) ? v : "";
+  }
+  function codexBlock(p) {
+    const kind = p.type, cid = isStr(p.call_id) ? p.call_id : (isStr(p.id) ? p.id : "");
+    if (kind === "local_shell_call") {
+      const action = isDict(p.action) ? p.action : {};
+      return { type: "tool_use", id: cid, name: "Bash", input: { command: shellCommand(action.command) } };
+    }
+    if (kind !== "function_call" && kind !== "custom_tool_call") return null;
+    let name = isStr(p.name) && p.name ? p.name : "tool";
+    let raw = kind === "function_call" ? p.arguments : p.input;
+    raw = isStr(raw) ? raw : "";
+    let args = { input: raw };
+    if (kind === "function_call") {
+      let v = null;
+      try { v = JSON.parse(raw); } catch (_) { v = null; }
+      if (isDict(v)) args = v;
+    }
+    if (SHELLS.has(name) && isDict(args)) {
+      const command = shellCommand(has(args, "command") ? args.command : args.cmd);
+      if (command) { const rest = {}; for (const [k, x] of Object.entries(args)) if (k !== "command" && k !== "cmd") rest[k] = x; args = Object.assign({ command }, rest); }
+      name = "Bash";
+    }
+    return { type: "tool_use", id: cid, name, input: args };
+  }
+  function codexResult(output) {
+    let ok = true;
+    if (isDict(output)) { ok = output.success !== false; output = output.content; }
+    if (!isStr(output)) return ["", !ok];
+    let text = output, code = null;
+    if (output.trimStart().startsWith("{")) {
+      let v = null;
+      try { v = JSON.parse(output); } catch (_) { v = null; }
+      if (isDict(v) && isStr(v.output)) {
+        text = v.output;
+        if (isDict(v.metadata) && Number.isInteger(v.metadata.exit_code)) code = v.metadata.exit_code;
+      }
+    } else {
+      const m = TEXT_RESULT.exec(output);
+      if (m) { code = Number(m[1]); text = m[2]; }
+    }
+    return [text, (code !== null && code !== 0) || !ok || text.startsWith("apply_patch verification failed")];
+  }
+  function scanCodex(name, text) {
+    const lines = [];
+    let bad = 0;
+    for (const raw of text.split("\n")) {
+      if (!raw.trim()) continue;
+      let v;
+      try { v = JSON.parse(raw); } catch (_) { bad += 1; continue; }
+      if (isDict(v)) lines.push(v); else bad += 1;
+    }
+    const metaLine = lines.find((l) => l.type === "session_meta" && isDict(l.payload) && isStr(l.payload.id) && l.payload.id);
+    if (!metaLine) return null;
+    const meta = metaLine.payload;
+    const sc = { name, thread: meta.id, parent: "", forked: isStr(meta.forked_from_id) ? meta.forked_from_id : "", cwd: isStr(meta.cwd) ? meta.cwd : "", branch: "",
+      version: isStr(meta.cli_version) ? meta.cli_version : "", bad, copies: 0, requests: [], prompts: [], results: [], times: [], replayed: 0 };
+    const spawn = isDict(meta.source) && isDict(meta.source.subagent) ? meta.source.subagent.thread_spawn : null;
+    if (isDict(spawn) && isStr(spawn.parent_thread_id)) sc.parent = spawn.parent_thread_id;
+    if (isDict(meta.git) && isStr(meta.git.branch)) sc.branch = meta.git.branch;
+    let model = "", tier = "", last = 0, pending = [], grand = 0, prev = null;
+    lines.forEach((line, i) => {
+      const t = msOf(line.timestamp), when = t !== null ? t : last;
+      if (t !== null) { sc.times.push([i, t]); last = t; }
+      const p = line.payload;
+      if (!isDict(p)) return;
+      const kind = line.type, sub = p.type;
+      if (kind === "turn_context") {
+        if (isStr(p.model) && p.model) model = p.model;
+        if (!sc.cwd && isStr(p.cwd)) sc.cwd = p.cwd;
+      } else if (kind === "event_msg") {
+        if (sub === "user_message" && isStr(p.message) && p.message.trim()) sc.prompts.push([i, { uuid: `line-${i}`, at: when, text: p.message }]);
+        else if (sub === "thread_settings_applied" && isDict(p.thread_settings) && has(p.thread_settings, "service_tier")) tier = isStr(p.thread_settings.service_tier) ? p.thread_settings.service_tier : "";
+        else if (sub === "token_count" && isDict(p.info)) {
+          const total = tupleOf(p.info.total_token_usage), one = tupleOf(p.info.last_token_usage);
+          let delta;
+          if (total !== null) {
+            if (total[0] + total[2] <= grand) { sc.copies += 1; return; }
+            const before = prev || [0, 0, 0];
+            delta = one || [Math.max(total[0] - before[0], 0), Math.max(total[1] - before[1], 0), Math.max(total[2] - before[2], 0)];
+            grand = total[0] + total[2]; prev = total;
+          } else if (one !== null) delta = one;
+          else return;
+          sc.requests.push({ line: i, ns: t, model, tier, usage: delta, sig: JSON.stringify([total, one]), blocks: pending });
+          pending = [];
+        }
+      } else if (kind === "response_item") {
+        if (sub === "message" && p.role === "assistant") {
+          const text = Array.isArray(p.content) ? p.content.filter((c) => isDict(c) && c.type === "output_text" && isStr(c.text)).map((c) => c.text).join("\n") : "";
+          if (text) pending.push([{ type: "text", text }, when]);
+        } else if (sub === "function_call" || sub === "custom_tool_call" || sub === "local_shell_call") {
+          const b = codexBlock(p);
+          if (b !== null) pending.push([b, when]);
+        } else if ((sub === "function_call_output" || sub === "custom_tool_call_output") && isStr(p.call_id)) {
+          const [out, failed] = codexResult(p.output);
+          sc.results.push([i, p.call_id, { at: when, content: out, is_error: failed, detail: null }]);
+        }
+      }
+    });
+    return sc;
+  }
+
+  function readCodex(files) {
+    const scans = [], skipped = [], byThread = new Map();
+    const stats = { traces: [], runs: 0, subagents: 0, model_calls: 0, tool_calls: 0, copies: 0, replays: 0, synthetic: 0, bad_lines: 0,
+      secrets: 0, unpriced: [], cost: 0, skipped, unverified: 0 };
+    for (const [name, text] of files) {
+      const sc = scanCodex(name, text);
+      if (!sc) { skipped.push(name); continue; }
+      stats.bad_lines += sc.bad;
+      if (byThread.has(sc.thread)) { stats.copies += sc.requests.length; continue; }  // the same session kept twice: the first is counted
+      stats.copies += sc.copies;
+      byThread.set(sc.thread, sc);
+      scans.push(sc);
+    }
+    for (const sc of scans) {  // a fork's or a subagent's copy of its parent's history, requests included
+      const mark = sc.parent || sc.forked;
+      if (!mark || !sc.requests.length) continue;
+      const parent = byThread.get(mark);
+      if (!parent) { stats.unverified += 1; continue; }
+      let k = 0;
+      while (k < sc.requests.length && k < parent.requests.length && sc.requests[k].sig === parent.requests[k].sig) k += 1;
+      sc.replayed = k;
+      stats.replays += k;
+    }
+    const sessionOf = (sc) => {
+      let cur = sc;
+      const seen = new Set([sc.thread]);
+      while (cur.parent) {
+        const nxt = byThread.get(cur.parent);
+        if (!nxt || seen.has(nxt.thread)) return cur.parent;
+        seen.add(nxt.thread);
+        cur = nxt;
+      }
+      return cur.thread;
+    };
+    const runs = [];
+    for (const sc of scans) {
+      const main = !sc.parent;
+      const run = newRun(sc.thread, sc.name, sessionOf(sc), main ? "" : sc.thread, main);
+      Object.assign(run, { source: CODEX, provider: "openai", parent_key: sc.parent, version: sc.version, cwd: sc.cwd, branch: sc.branch });
+      const k = sc.replayed, boundary = k ? sc.requests[k - 1].line : -1;
+      const own = sc.times.filter(([i]) => i > boundary || i === 0).map(([, t]) => t);
+      if (own.length) { run.first = Math.min(...own); run.last = Math.max(...own); }
+      sc.requests.slice(k).forEach((rq, idx) => {
+        const [inp, cached, out] = rq.usage;
+        const usage = { input_tokens: Math.max(inp - cached, 0), cache_read_input_tokens: cached, output_tokens: out };
+        if (!["", "default", "standard"].includes(rq.tier)) usage.unpriced_tier = rq.tier;
+        const when = rq.ns !== null ? rq.ns : (run.last || 0);
+        const first = Math.min(...rq.blocks.map(([, w]) => w), when);
+        run.calls.push({ key: `${sc.thread}#${k + idx + 1}`, msg_id: "", model: rq.model || "unknown", usage, first, last: when, parent_uuid: null, stop: null, blocks: rq.blocks });
+        run.call_line.push(rq.line);
+      });
+      run.prompts = sc.prompts.filter(([i]) => i > boundary);
+      for (const [i, cid, res] of sc.results) if (i > boundary) { run.results.set(cid, res); guard(run, String(res.content), res.at); }
+      runs.push(run);
+    }
+    const children = new Map();
+    for (const r of runs) if (r.parent_key) { if (!children.has(r.parent_key)) children.set(r.parent_key, []); children.get(r.parent_key).push(r); }
+    for (const r of runs) {  // a subagent's thread id, in the result of the call that started it, is the link
+      for (const child of children.get(r.key) || []) {
+        for (const [cid, res] of r.results) {
+          if (String(res.content).includes(child.agent_id)) { if (!r.links.has(child.agent_id)) r.links.set(child.agent_id, cid); break; }
+        }
+      }
+    }
+    return [runs, stats];
+  }
+  function relateCodex(runs) {
+    const byKey = new Map(runs.map((r) => [r.key, r]));
+    for (const r of runs) {
+      if (r.main) { r.agent_type = CODEX; r.trace = traceId(CODEX, r.session); }
+      else { r.parent = byKey.get(r.parent_key) || null; r.agent_type = "subagent"; r.trace = traceId(CODEX, r.session, "agent", r.agent_id); }
+    }
+  }
+
   // ---- runs as spans ------------------------------------------------------------------------------
   function relate(runs) {
     const byLink = new Map(), mains = new Map();
@@ -466,8 +655,8 @@
     return v;
   }
 
-  function toTraces(runs, options, stats, tables) {
-    relate(runs);
+  function toTraces(runs, options, stats, tables, relater) {
+    (relater || relate)(runs);
     const ordered = [...runs].sort((a, b) => depth(a) - depth(b) || (a.first || 0) - (b.first || 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     const traces = [], unpriced = new Set(), kept = [];
     for (const r of ordered) {
@@ -516,14 +705,16 @@
       const split = isDict(u.cache_creation) ? u.cache_creation : null;
       const long = split ? Math.min(int(split.ephemeral_1h_input_tokens), write) : 0;
       const fast = u.speed === "fast";
-      const [usd, source] = price(tables.prices, "anthropic", call.model, { input: inp, output: out, cache_read: read, cache_write: write, cache_write_long: long },
+      const tier = u.unpriced_tier || "";  // a service tier the price table has no rate for (Codex's flex, priority)
+      const [usd, source] = tier ? [null, "unknown"] : price(tables.prices, r.provider, call.model, { input: inp, output: out, cache_read: read, cache_write: write, cache_write_long: long },
         { fast, day: utcDate(call.last) });
-      if (usd === null) { known = false; unpriced.add(call.model); } else costs.push(usd);
+      if (usd === null) { known = false; unpriced.add(tier ? `${call.model} (${tier} service tier)` : call.model); } else costs.push(usd);
       tokensIn += inp; tokensOut += out;
       let start = r.when.has(call.parent_uuid || "") ? r.when.get(call.parent_uuid || "") : call.first;
       start = Math.min(start, call.first);
       const sid = spanId(t, "call", call.key);
-      const a = { [SC.OPERATION]: SC.OP_CHAT, [SC.PROVIDER]: "anthropic", [SC.REQUEST_MODEL]: call.model, [SC.RESPONSE_MODEL]: call.model, [SC.RESPONSE_ID]: call.msg_id };
+      const a = { [SC.OPERATION]: SC.OP_CHAT, [SC.PROVIDER]: r.provider, [SC.REQUEST_MODEL]: call.model, [SC.RESPONSE_MODEL]: call.model };
+      if (call.msg_id) a[SC.RESPONSE_ID] = call.msg_id;
       if (call.stop) a[SC.FINISH_REASONS] = [call.stop];
       Object.assign(a, { [SC.INPUT_TOKENS]: inp, [SC.OUTPUT_TOKENS]: out, [SC.CACHE_READ_TOKENS]: read, [SC.CACHE_WRITE_TOKENS]: write });
       if (split) a[SC.CACHE_WRITE_1H] = long;
@@ -574,7 +765,7 @@
         used.push({ step: n, name, key, args: keptArgs, is_error: !!(res && res.is_error), result: kept, chars });
         let linked = null;
         for (const [c, tool] of r.links) if (tool === tid) { linked = c; break; }
-        if (linked !== null) ta[SC.CHILD_RUN] = traceId(SOURCE, r.session, "agent", linked);
+        if (linked !== null) ta[SC.CHILD_RUN] = traceId(r.source, r.session, "agent", linked);
         ta[SC.RUN_AGENT] = r.agent_type;
         const end = res && res.at >= at ? res.at : at;
         spans.push({ trace: t, span: spanId(t, "tool", tid || `${call.key}:${spans.length}`), parent: sid, name: `execute_tool ${name}`, start: at, end, attrs: ta,
@@ -600,7 +791,7 @@
     if (r.parent) { ra[SC.PARENT_RUN] = r.parent.trace; ra[SC.DEPTH] = depth(r); }
     r.findings = findWaste(asked, used, tables.prices);
     const rootSpan = { trace: t, span: rootId, parent: "", name: `invoke_agent ${r.agent_type}`, start: first, end: last, attrs: ra, error: false };
-    const resource = { "service.name": SOURCE, [SC.SOURCE]: SOURCE, [SC.SOURCE_VERSION]: r.version || null, [SC.BILLING]: options.billing,
+    const resource = { "service.name": r.source, [SC.SOURCE]: r.source, [SC.SOURCE_VERSION]: r.version || null, [SC.BILLING]: options.billing,
       [SC.SESSION_ID]: r.session, [SC.PROJECT_DIR]: r.cwd || null, [SC.REPO]: repo || null, [SC.BRANCH]: r.branch || null,
       [SC.SECRETS_MASKED]: masker ? masker.count : null, [SC.CONTENT]: options.content };
     return { trace: t, resource, spans: [rootSpan, ...guards, ...spans] };
@@ -630,7 +821,8 @@
   }
 
   // ---- what live.js uses -------------------------------------------------------------------------------
-  // is this text a Claude Code transcript? (a line with a session id that is a user's or an assistant's message)
+  // is this text a Claude Code transcript (a line with a session id that is a user's or an assistant's message) or a Codex
+  // rollout (a session_meta line with an id)?
   function sniff(text) {
     let seen = 0;
     for (const raw of text.split("\n", 400)) {
@@ -638,17 +830,15 @@
       let v;
       try { v = JSON.parse(raw); } catch (_) { continue; }
       if (isDict(v) && isStr(v.sessionId) && (v.type === "user" || v.type === "assistant")) return SOURCE;
+      if (isDict(v) && v.type === "session_meta" && isDict(v.payload) && isStr(v.payload.id) && v.payload.id) return CODEX;
       if (isDict(v) && v.resourceSpans) return "otlp";
       if (++seen > 200) break;
     }
     return null;
   }
 
-  // files: [name (a path, "/"-separated), text]; returns the import's figures, with `lines` (OTLP JSON Lines) per session
-  function importClaudeCode(files, options = {}, tables = root.AgentTracerTables) {
-    const opts = { content: options.content || "masked", billing: options.billing || "unknown", user: options.user === undefined ? null : options.user };
-    const [runs, stats] = read(files);
-    toTraces(runs, opts, stats, tables);
+  // the run files of an import, one per session (its subagents' runs with it), under the source's name
+  function finish(stats, source) {
     const sessions = new Map();
     for (const t of stats.traces) {
       const key = String(t.resource[SC.SESSION_ID]);
@@ -657,12 +847,25 @@
     }
     stats.files = [...sessions].map(([session, traces]) => {
       const project = (String(traces[0].resource[SC.PROJECT_DIR] || "unknown").replace(/^[/\\]+|[/\\]+$/g, "").replace(/[^A-Za-z0-9._-]/g, "-")) || "unknown";
-      return { name: `${SOURCE}/${project}/${session.replace(/[^A-Za-z0-9._-]/g, "-")}.jsonl`, lines: lines(traces) };
+      return { name: `${source}/${project}/${session.replace(/[^A-Za-z0-9._-]/g, "-")}.jsonl`, lines: lines(traces) };
     });
     return stats;
   }
+  const optionsOf = (options) => ({ content: options.content || "masked", billing: options.billing || "unknown", user: options.user === undefined ? null : options.user });
 
-  const api = { sha256, sniff, importClaudeCode, lines, msOf, cut, Masker, price };
+  // files: [name (a path, "/"-separated), text]; returns the import's figures, with `lines` (OTLP JSON Lines) per session
+  function importClaudeCode(files, options = {}, tables = root.AgentTracerTables) {
+    const [runs, stats] = read(files);
+    toTraces(runs, optionsOf(options), stats, tables);
+    return finish(stats, SOURCE);
+  }
+  function importCodex(files, options = {}, tables = root.AgentTracerTables) {
+    const [runs, stats] = readCodex(files);
+    toTraces(runs, optionsOf(options), stats, tables, relateCodex);
+    return finish(stats, CODEX);
+  }
+
+  const api = { sha256, sniff, importClaudeCode, importCodex, lines, msOf, cut, Masker, price };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.AgentTracerSessions = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

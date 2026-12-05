@@ -352,7 +352,9 @@ def test_the_landing_page_says_where_claude_code_keeps_sessions(site, browser):
     assert code[0].splitlines() == ["/plugin marketplace add gb369rtl/agent-tracer", "/plugin install agent-tracer@agent-tracer"]
     assert "codex mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with \"mcp>=2.3.0\" agent-tracer-mcp" in code[1]
     assert '"args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]' in code[1]
-    assert "agent-tracer import claude-code" in code[2] and "agent-tracer guard install --usd 20" in code[3]
+    assert "agent-tracer import claude-code" in code[2] and "agent-tracer import codex" in code[2] and "agent-tracer guard install --usd 20" in code[3]
+    assert page.locator("#codex").inner_text() == "Or your Codex sessions"
+    assert "~/.codex/sessions" in page.locator("#codex + p").inner_text() and "never Codex's auth or config files" in page.locator("#codex + p").inner_text()
     v.check()
 
 
@@ -376,6 +378,54 @@ def test_claude_code_sessions_open_in_the_page_and_nothing_is_requested(site, br
     page.click(".verdict .family a")  # to the subagent's own run
     page.wait_for_function("() => document.querySelector('.verdict').textContent.startsWith('Claude Code subagent (Explore)')")
     assert v.after_load() == []  # read, priced and masked in the page: nothing went anywhere
+    v.check()
+
+
+@pytest.fixture(scope="module")
+def codex_sessions(tmp_path_factory) -> Path:
+    """Made-up Codex rollouts, laid out as ~/.codex/sessions holds them."""
+    from agent_tracer.coding import codex_sample
+
+    root = tmp_path_factory.mktemp("codex") / "sessions"
+    codex_sample.write(root)
+    return root
+
+
+def test_codex_sessions_open_in_the_page_and_nothing_is_requested(site, browser, codex_sessions):
+    from agent_tracer.coding import codex_sample as cs
+
+    v = Visit(browser, site)
+    page = v.page
+    page.set_input_files("#try-files", [str(p) for p in sorted(codex_sessions.rglob("*.jsonl"))])
+    shown = rows(page, 3)
+    assert set(shown) == {cs.MAIN, cs.CHILD, cs.PRICED_ELSEWHERE} and shown.index(cs.CHILD) == shown.index(cs.MAIN) + 1  # the subagent under its parent
+    page.goto(site + "#try")
+    page.wait_for_function("() => document.querySelector('.try-open .what').textContent.includes('Codex')")
+    note = page.locator(".try-open").inner_text()
+    assert "Read 2 Codex sessions and 1 subagent run: 11 model calls" in note and "Counted once: 2 token_counts repeating figures already counted, 3 requests replayed" in note
+    assert "Not in the price table, so unknown: gpt-5.3-codex, gpt-5.4 (priority service tier)" in note and "Masked 2 secrets" in note
+    page.click(".try-open .to-runs")
+    rows(page, 3)
+    page.click(f"td.c-run a:text-is('{cs.MAIN}')")
+    page.wait_for_selector(".ledger tbody tr")
+    verdict = page.locator(".verdict").inner_text()
+    assert verdict.startswith("Codex session: 7 model calls for $0.0799 at API list prices; which credential paid")
+    assert "retry storm" in verdict
+    assert "[secret:url-password]" in page.locator(".drawer").inner_text() and "EXAMPLE0" not in page.content() and "hunter2" not in page.content()
+    assert v.after_load() == []  # read, priced and masked in the page: nothing went anywhere
+    v.check()
+
+
+def test_claude_code_and_codex_sessions_dropped_together_are_both_read(site, browser, sessions, codex_sessions):
+    v = Visit(browser, site)
+    page = v.page
+    page.set_input_files("#try-files", [str(p) for p in sorted(sessions.rglob("*.jsonl")) + sorted(codex_sessions.rglob("*.jsonl"))])
+    rows(page, 13 + 3)
+    page.goto(site + "#try")
+    page.wait_for_function("() => document.querySelector('.try-open .what').textContent.includes('Codex')")
+    note = page.locator(".try-open").inner_text()
+    assert "Claude Code sessions" in note and "Codex sessions" in note
+    assert v.after_load() == []
     v.check()
 
 
