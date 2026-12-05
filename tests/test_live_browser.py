@@ -349,7 +349,10 @@ def test_the_landing_page_says_where_claude_code_keeps_sessions(site, browser):
     assert "~/.claude/projects" in paths and "%USERPROFILE%\\.claude\\projects" in paths and "macOS" in paths and "Windows" in paths
     assert page.locator("#own-tool").text_content() == "Use it with your own AI tool"
     code = page.locator("section:has(#own-tool) pre").all_inner_texts()
-    assert "agent-tracer import claude-code" in code[0] and "agent-tracer guard install --usd 20" in code[1]
+    assert code[0].splitlines() == ["/plugin marketplace add gb369rtl/agent-tracer", "/plugin install agent-tracer@agent-tracer"]
+    assert "codex mcp add agent-tracer -- uvx --from git+https://github.com/gb369rtl/agent-tracer --with \"mcp>=2.3.0\" agent-tracer-mcp" in code[1]
+    assert '"args": ["--from", "git+https://github.com/gb369rtl/agent-tracer", "--with", "mcp>=2.3.0", "agent-tracer-mcp"]' in code[1]
+    assert "agent-tracer import claude-code" in code[2] and "agent-tracer guard install --usd 20" in code[3]
     v.check()
 
 

@@ -136,6 +136,23 @@ def test_the_console_script_starts_and_explains_itself():
     assert out.returncode == 0 and "MCP server over stdio" in out.stdout
 
 
+def test_mcp_is_an_extra_and_every_command_adds_it_with_the_same_pin():
+    """`mcp` (pydantic, starlette) is not a core dependency, so the guard's hook and `pip install agent-tracer` stay light;
+    every way of starting the server adds it with the pin the `mcp` extra holds."""
+    import tomllib
+
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+    assert not any(d.startswith("mcp") for d in project["dependencies"])
+    (pin,) = project["optional-dependencies"]["mcp"]
+    assert project["scripts"]["agent-tracer-mcp"] == "agent_tracer.mcp_launch:main"
+    plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text())["mcpServers"]["agent-tracer"]
+    assert plugin["args"] == ["--from", "${CLAUDE_PLUGIN_ROOT}", "--with", pin, "agent-tracer-mcp"]
+    readme = (root / "README.md").read_text()
+    assert f'uvx --from git+https://github.com/gb369rtl/agent-tracer --with "{pin}" agent-tracer-mcp' in readme
+    assert f'pip install "agent-tracer[mcp]"' in readme
+
+
 def test_without_the_mcp_package_the_launcher_says_how_to_get_it(monkeypatch, capsys):
     from agent_tracer import mcp_launch
 
